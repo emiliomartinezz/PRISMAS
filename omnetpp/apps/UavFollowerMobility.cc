@@ -6,6 +6,7 @@
 
 #include <iostream>
 #include <sstream>
+#include <cstring>
 #include "veins/modules/mobility/traci/TraCIScenarioManager.h"
 #include "veins/modules/mobility/traci/TraCICommandInterface.h"
 
@@ -40,6 +41,9 @@ void UavFollowerMobility::initialize(int stage)
                                     host->getFullPath().c_str());
             sumoId = "uav" + std::to_string(host->getIndex());
         }
+        partnerId = par("partnerSumoId").stdstringValue();
+        if (partnerId == sumoId)
+            partnerId.clear();
 
         const char *mgrName = par("managerModule");
         cModule *mgr = getSimulation()->getSystemModule()->getSubmodule(mgrName);
@@ -47,6 +51,15 @@ void UavFollowerMobility::initialize(int stage)
         if (manager == nullptr)
             throw cRuntimeError("UavFollowerMobility: no hay un TraCIScenarioManager llamado '%s' en la red",
                                 mgrName);
+
+        // Icono del gNodeB embarcado: pequeno, para que se vea encima del dron
+        // (el dron lo dibuja el modulo uav[k] de Veins). Cuando el gNodeB esta
+        // aparcado queda fuera del mapa y solo se ve el dron.
+        if (strlen(par("hostIcon").stringValue()) > 0) {
+            cDisplayString& ds = getParentModule()->getDisplayString();
+            ds.setTagArg("i", 0, par("hostIcon").stringValue());
+            ds.setTagArg("is", 0, par("hostIconSize").stringValue());
+        }
 
         // Visibles en el inspector de Qtenv
         WATCH(uavState);
@@ -59,6 +72,7 @@ void UavFollowerMobility::initialize(int stage)
                   << (readAltitudeFromSumo ? " (altura: parametro TraCI '" + altitudeParameter + "')"
                                            : " (altura fija)")
                   << (parkInactive ? "; se aparca si el UAV no esta en mision" : "")
+                  << (partnerId.empty() ? "" : "; pareja de relevo '" + partnerId + "'")
                   << std::endl;
     }
 }
@@ -71,6 +85,8 @@ void UavFollowerMobility::handleSelfMessage(cMessage *message)
         readAltitude();
     if (readStateFromSumo && presentInSumo)
         readState();
+    if (readStateFromSumo && !partnerId.empty())
+        checkRelief();
 
     MovingMobilityBase::handleSelfMessage(message);
 }
@@ -110,19 +126,65 @@ void UavFollowerMobility::readAltitude()
 
 void UavFollowerMobility::readState()
 {
-    veins::TraCICommandInterface *traci = manager->getCommandInterface();
-    if (traci == nullptr)
-        return;
-
-    // SUMO devuelve "" si el plugin no publica el estado: se deja "UNKNOWN"
-    std::string value;
-    traci->vehicle(sumoId).getParameter(stateParameter, value);
-    if (value.empty() || value == uavState)
+    std::string value = readStateOf(sumoId, uavState);
+    if (value == uavState)
         return;
 
     std::cout << "[UavFollowerMobility] '" << sumoId << "' estado " << uavState
               << " -> " << value << " en t=" << simTime() << "s" << std::endl;
     uavState = value;
+}
+
+// Estado publicado por el plugin para el vehiculo 'id'. Si no se puede leer
+// (no hay conexion o el plugin no lo publica) devuelve 'current'.
+std::string UavFollowerMobility::readStateOf(const std::string& id, const std::string& current)
+{
+    veins::TraCICommandInterface *traci = manager->getCommandInterface();
+    if (traci == nullptr)
+        return current;
+
+    // SUMO devuelve "" si el plugin no publica el estado
+    std::string value;
+    traci->vehicle(id).getParameter(stateParameter, value);
+    return value.empty() ? current : value;
+}
+
+bool UavFollowerMobility::isInSumo(const std::string& id)
+{
+    const auto& hosts = manager->getManagedHosts();
+    return hosts.find(id) != hosts.end();
+}
+
+// Relevo: si el UAV activo ha dejado la mision, pasar a la pareja cuando
+// esta en MISSION (el relevo ya esta alli) o en STANDBY (para que el gemelo
+// la despliegue). En cualquier otro caso se sigue con el activo.
+void UavFollowerMobility::checkRelief()
+{
+    if (!isInSumo(partnerId)) {
+        partnerState = "ABSENT";
+        return;
+    }
+    partnerState = readStateOf(partnerId, partnerState);
+
+    std::string active = getUavState();
+    if (active == "MISSION")
+        return;
+
+    bool partnerServes = (partnerState == "MISSION");
+    bool partnerReady = (partnerState == "STANDBY" && active != "STANDBY");
+    if (!partnerServes && !partnerReady)
+        return;
+
+    std::cout << "[UavFollowerMobility] " << getParentModule()->getFullName()
+              << ": relevo '" << sumoId << "' (" << active << ") -> '" << partnerId
+              << "' (" << partnerState << ") en t=" << simTime() << "s" << std::endl;
+
+    std::swap(sumoId, partnerId);
+    std::swap(uavState, partnerState);
+    presentInSumo = true;          // la pareja esta en SUMO (comprobado arriba)
+    altitudeWarningShown = false;
+    if (readAltitudeFromSumo)
+        readAltitude();
 }
 
 void UavFollowerMobility::setParked(bool park)
@@ -190,4 +252,3 @@ void UavFollowerMobility::move()
     lastVelocity = src->getCurrentVelocity();
     lastVelocity.z = 0;
 }
-

@@ -9,6 +9,7 @@
 #include "inet/networklayer/common/L3Address.h"
 #include "inet/mobility/contract/IMobility.h"
 #include <omnetpp.h>
+#include <string>
 
 // Forward declaration
 class Binder;
@@ -34,6 +35,8 @@ class UESender : public ApplicationBase, public UdpSocket::ICallback, public cLi
     // Identificación del UE
     int ueNodeId = -1;   // nrMacNodeId del UE
     int ueIndex = -1;    // Índice del array ue[X]
+    std::string reportType = "UE_Report";   // UE_Report o MT_Report
+    std::string nodeName;                   // nombre del modulo (car[3], relayMt[0], mtIso...)
 
     // Referencias a módulos Simu5G para métricas
     cModule *cellularNic = nullptr;

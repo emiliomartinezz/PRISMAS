@@ -4,6 +4,7 @@
 // Formatos JSON:
 //   UE:     {"type":"UE_Report","ue_id":...,"ue_index":...,...}
 //   gNodeB: {"type":"GNB_Report","gnb_id":...,...}
+//   MT:     {"type":"MT_Report","node":"relayMt[0]",...}   (modo IAB)
 
 #include "Receiver.h"
 
@@ -93,6 +94,13 @@ void Receiver::socketDataArrived(UdpSocket *socket, Packet *packet)
     }
     else if (payload.find("\"GNB_Report\"") != std::string::npos) {
         handleGNB_ReportMessage(payload, srcAddr, srcPort);
+    }
+    else if (payload.find("\"MT_Report\"") != std::string::npos) {
+        // Modo IAB: report de un MT de relay. Se reenvia tal cual (el
+        // TcpClient lo publica en <prefijo>/omnet/other, que el gemelo
+        // tambien escucha)
+        if (tcpClient)
+            tcpClient->sendToServer(payload);
     }
     else {
         std::cout << "\n[WARN] Unknown JSON type: " << payload.substr(0, 80) << "\n";

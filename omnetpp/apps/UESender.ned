@@ -11,6 +11,9 @@ simple UESender like inet.applications.contract.IApp
         string destAddress;           // Dirección IP del servidor
         double sendInterval @unit(s) = default(1s); // Intervalo entre envíos
         double startTime @unit(s) = default(1s);    // Tiempo de inicio
+        // Tipo del report: "UE_Report" (coches) o "MT_Report" (MT de los
+        // relays IAB, para que el gemelo no los cuente como coches)
+        string reportType = default("UE_Report");
         
         // Estadísticas
         @signal[packetSent](type=long);

@@ -3,6 +3,7 @@ Main code of SUAVPy
 """
 
 import threading
+import queue
 from sumolib import color
 import traci
 import csv
@@ -15,6 +16,7 @@ from tkinter import messagebox, ttk, Toplevel, Label
 from _utils import Calculations
 import copy
 import subprocess
+import re
 import time 
 from PIL import Image, ImageFilter
 from coverage_optimizer import Optimizer
@@ -22,21 +24,132 @@ from dt_link import DTLink
 
 
 
-def non_blocking_warning(title, message):
-    warning_window = Toplevel()
-    warning_window.title(title)
-    warning_window.geometry("300x80")
-    warning_window.configure(bg='#2E2E2E')
-    #icon_path = "images/kiosLogo.ico"
-    #warning_window.iconbitmap(icon_path)
-    
-    
-    label = Label(warning_window, text=message, bg='#2E2E2E', bd =5, fg='#FFFFFF', font=('Helvetica', 10))
-    label.pack(pady=10)
+# ---------------------------------------------------------------- avisos
+# Todos los avisos (los del plugin y los de DEPLOY/RECALL del gemelo) salen en
+# el mismo monitor y en la misma esquina, apilados si coinciden varios.
+# Se configura en config.json:
+#   "Popup Monitor": nombre de xrandr ("HDMI-1", "DP-2"...) o su numero (0, 1...).
+#                    Si no se pone, el monitor principal.
+#   "Popup Corner":  "top-right" (por defecto), "top-left", "bottom-right", "bottom-left"
+POPUP_CFG = {"monitor": None, "corner": "top-right", "margin": 100, "width": 400}
+_popup_queue = queue.Queue()  # avisos pedidos desde el hilo de la simulacion
+_popup_monitor = None     # se calcula la primera vez
+_open_popups = []         # avisos abiertos, para apilarlos
 
-    warning_window.after(5000, warning_window.destroy)  # Automatically close after 5 seconds
-    warning_window.attributes("-topmost", True) 
-    
+
+def _list_monitors():
+    """Monitores segun 'xrandr --listmonitors': [{name, index, primary, x, y, w, h}]"""
+    try:
+        out = subprocess.run(["xrandr", "--listmonitors"], capture_output=True,
+                             text=True, timeout=3).stdout
+    except Exception as e:
+        print(f"[Avisos] No se pudo ejecutar xrandr ({e}); se usa la pantalla por defecto")
+        return []
+    mons = []
+    for line in out.splitlines()[1:]:
+        # " 1: +*HDMI-1 1920/527x1080/296+1920+0  HDMI-1"
+        m = re.search(r'(\d+):\s+\+?(\*?)(\S+)\s+(\d+)/\d+x(\d+)/\d+\+(-?\d+)\+(-?\d+)', line)
+        if m:
+            mons.append({"index": int(m.group(1)), "primary": m.group(2) == "*",
+                         "name": m.group(3), "w": int(m.group(4)), "h": int(m.group(5)),
+                         "x": int(m.group(6)), "y": int(m.group(7))})
+    return mons
+
+
+def _get_popup_monitor():
+    global _popup_monitor
+    if _popup_monitor is not None:
+        return _popup_monitor
+    mons = _list_monitors()
+    want = POPUP_CFG["monitor"]
+    chosen = None
+    if want is not None:
+        for m in mons:
+            if str(want) == m["name"] or str(want) == str(m["index"]):
+                chosen = m
+        if chosen is None:
+            print(f"[Avisos] No hay ningun monitor '{want}'. Disponibles: "
+                  + ", ".join(f"{m['index']}={m['name']}" for m in mons))
+    if chosen is None:
+        chosen = next((m for m in mons if m["primary"]), mons[0] if mons else None)
+    if chosen is not None:
+        print(f"[Avisos] Los avisos saldran en el monitor {chosen['index']} ({chosen['name']}, "
+              f"{chosen['w']}x{chosen['h']} en +{chosen['x']}+{chosen['y']})")
+    _popup_monitor = chosen or {}
+    return _popup_monitor
+
+
+def _pump_popups(root):
+    """Hilo principal de Tk: crea los avisos que haya pedido la simulacion.
+    Tkinter no se puede usar desde otro hilo: si la ventana se crea desde el
+    hilo de la simulacion, a veces sale en negro o con tamano 1x1. Por eso
+    non_blocking_warning() y dt_popup() solo encolan, y esto los dibuja."""
+    while True:
+        try:
+            args = _popup_queue.get_nowait()
+        except queue.Empty:
+            break
+        try:
+            _show_popup(*args)
+        except Exception as e:
+            print(f"[Avisos] Error mostrando un aviso: {e}")
+    root.after(100, _pump_popups, root)
+
+
+def _show_popup(title, message, color, lifetime_ms):
+    w = Toplevel()
+    w.withdraw()                  # se monta oculto y se ensena ya colocado
+    w.overrideredirect(True)      # sin barra del gestor de ventanas: el titulo
+                                  # va dentro y la posicion se respeta siempre
+    w.configure(bg=color)         # el fondo hace de borde de color
+    body = tk.Frame(w, bg='#2E2E2E')
+    body.pack(padx=2, pady=2, fill='both', expand=True)
+    tk.Frame(body, bg=color, height=6).pack(fill='x')
+    Label(body, text=title, bg='#2E2E2E', fg=color, font=('Helvetica', 12, 'bold'),
+          wraplength=POPUP_CFG["width"] - 30, justify='left').pack(padx=12, pady=(8, 0), anchor='w')
+    Label(body, text=message, bg='#2E2E2E', fg='#FFFFFF', font=('Helvetica', 10),
+          wraplength=POPUP_CFG["width"] - 30, justify='left').pack(padx=12, pady=(4, 12), anchor='w')
+
+    w.update_idletasks()          # calcula el tamano real con el texto
+    ww = max(POPUP_CFG["width"], w.winfo_reqwidth())
+    wh = w.winfo_reqheight()
+    x, y = 100, 100
+    mon = _get_popup_monitor()
+    if mon:
+        mg = POPUP_CFG["margin"]
+        stack = sum(h + 10 for _, h in _open_popups)
+        corner = POPUP_CFG["corner"]
+        x = mon["x"] + (mg if "left" in corner else mon["w"] - ww - mg)
+        if "bottom" in corner:
+            y = mon["y"] + mon["h"] - wh - mg - stack
+        else:
+            y = mon["y"] + mg + stack
+    w.geometry(f"{ww}x{wh}+{x}+{y}")
+    entry = (w, wh)
+    _open_popups.append(entry)
+
+    def close():
+        if entry in _open_popups:
+            _open_popups.remove(entry)
+        w.destroy()
+
+    w.deiconify()
+    w.attributes("-topmost", True)
+    w.lift()
+    w.after(lifetime_ms, close)
+
+
+def non_blocking_warning(title, message):
+    """Avisos propios del plugin (Charging, Relevo, bateria...). Mismo estilo
+    y misma posicion que los del gemelo, en azul."""
+    _popup_queue.put((title, message, '#1E88E5', 5000))
+
+
+def dt_popup(title, message, color='#2E7D32'):
+    """Aviso de una orden del gemelo (DEPLOY/RECALL) con su motivo; se cierra
+    solo a los 6 s. Se puede llamar desde cualquier hilo."""
+    _popup_queue.put((title, message, color, 6000))
+
 
 def get_uav_position_input():
     root = tk.Tk()
@@ -142,6 +255,8 @@ class UAVSimulation:
         self.otimization_mode = config.get("Optimization Mode", False)
         self.server_option = config.get('Remote Server', False)
         self.local_gui = config.get('Local GUI', False)
+        POPUP_CFG["monitor"] = config.get('Popup Monitor', None)
+        POPUP_CFG["corner"] = config.get('Popup Corner', 'top-right')
         self.relay_mode = config.get('Relay Mode', False)
         self.wind_mode = config.get('Wind Mode', False)
         self.wind_speed = config.get('Wind Speed (m/s)', 0)
@@ -507,6 +622,7 @@ class UAVSimulation:
                     dt_cruise_z[i] = z_max if z_max > 0 else 100.0
             dt_deploy = {}       # uav_id -> orden DEPLOY pendiente de aplicar
             dt_recall = set()    # uav_id con orden RECALL pendiente
+            dt_recall_reason = {}  # uav_id -> motivo del RECALL (para el aviso)
 
             if self.local_gui:
                 user_input_thread = threading.Thread(target=self.get_user_input)
@@ -536,6 +652,7 @@ class UAVSimulation:
                             dt_targets.pop(uid, None)
                         elif cmd["cmd"] == "RECALL":
                             dt_recall.add(uid)
+                            dt_recall_reason[uid] = cmd.get("reason", "")
                             dt_deploy.pop(uid, None)
                             dt_targets.pop(uid, None)
 
@@ -563,7 +680,10 @@ class UAVSimulation:
                             stop_sent[key] = False
                             relay_sent[key] = False
                             uav_state[key] = "MISSION"
-                            print(f"[DT] DEPLOY UAV {uav_id} -> ({cmd['x']:.1f}, {cmd['y']:.1f}, {z:.1f}) SUMO")
+                            print(f"[DT] t={step * self.simulation_step_length:.0f}s DEPLOY UAV {uav_id} -> ({cmd['x']:.1f}, {cmd['y']:.1f}, {z:.1f}) SUMO")
+                            dt_popup(f"DEPLOY  UAV {uav_id}  (t={step * self.simulation_step_length:.0f} s)",
+                                     cmd.get("reason") or "Orden de despliegue del gemelo",
+                                     color='#43A047')
                         else:
                             print(f"[DT] DEPLOY ignorado: UAV {uav_id} esta en {uav_state[key]}")
 
@@ -575,6 +695,10 @@ class UAVSimulation:
                             return_sent[key] = True
                             departure_time[key] = step * self.simulation_step_length
                             print(f"[DT] RECALL UAV {uav_id}: vuelve a la base")
+                            dt_popup(f"RECALL  UAV {uav_id}  (t={step * self.simulation_step_length:.0f} s)",
+                                     dt_recall_reason.pop(uav_id, "") or
+                                     "Orden de retirada del gemelo",
+                                     color='#FB8C00')
                         else:
                             print(f"[DT] RECALL ignorado: UAV {uav_id} esta en {uav_state[key]}")
 
@@ -856,6 +980,11 @@ class UAVSimulation:
                                 actual_velocity = self.apply_wind_effect(velocity, direction)
                             else:
                                 actual_velocity = distance / self.simulation_step_length
+                            # Un cambio de ruta (MOVE/DEPLOY del gemelo) puede hacer que el
+                            # UAV recorra mas de v_max en un solo paso. No es velocidad real:
+                            # sin este tope, la formula cubica de descarga se dispara (x10)
+                            # y provoca relevos con la bateria casi llena
+                            actual_velocity = min(actual_velocity, self.v_max)
                         else:
                             actual_velocity = 0
                             discharge_rate_home = 0 
@@ -876,7 +1005,11 @@ class UAVSimulation:
                         if self.wind_mode:
                             relay_buffer_steps = discharge_rate_home_copy / 2 * self.simulation_step_length
                         else:
-                            relay_buffer_steps =  time_home * discharge_rate
+                            # Lo que gasta mientras llega el relevo (aprox. lo que tarda
+                            # el relevo en llegar desde la base), en vuelo estacionario.
+                            # Antes usaba discharge_rate, la descarga de ESTE paso: un solo
+                            # paso rapido hacia saltar el relevo
+                            relay_buffer_steps = time_home * self.hover_rate
                         reserve_steps = 50 / self.simulation_step_length  
 
                         return_threshold = self.battery_life_steps - (discharge_rate_home + reserve_steps)
@@ -1278,6 +1411,9 @@ if __name__ == "__main__":
     # Start the simulation in a separate thread so it doesn't block the Tkinter event loop
     simulation_thread = threading.Thread(target=start_simulation_thread, args=(sim, root))
     simulation_thread.start()
+
+    # Los avisos se dibujan en este hilo (ver _pump_popups)
+    root.after(100, _pump_popups, root)
 
     # Start the Tkinter event loop (this must run in the main thread)
     root.mainloop()

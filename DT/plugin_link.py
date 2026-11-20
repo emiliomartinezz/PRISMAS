@@ -18,6 +18,9 @@ Por prismas/dt/moves salen los tres tipos de orden, distinguidos por "type":
     {"type": "MOVE_BATCH", "moves": [{"gnb_index", "x", "y", "z", "speed"}, ...]}
     {"type": "DEPLOY", "gnb_index": i, "x": .., "y": .., "z": .., "speed": ..}
     {"type": "RECALL", "gnb_index": i}
+ 
+DEPLOY y RECALL llevan ademas "reason": texto con el motivo de la orden, que el
+plugin ensena en una ventana emergente.
 
 Los mensajes son los mismos JSON que antes, uno por mensaje MQTT (MQTT ya
 respeta los limites de cada mensaje, no hace falta separarlos a mano).
@@ -148,17 +151,19 @@ class PluginLink:
             return False
         return self._publish({"type": "MOVE_BATCH", "moves": move_list})
  
-    def send_deploy(self, gnb_index, x, y, z=0.0, speed=0.0):
+    def send_deploy(self, gnb_index, x, y, z=0.0, speed=0.0, reason=""):
         """Despierta el UAV que lleva gNodeB[gnb_index] y lo manda a (x, y), en
-        coordenadas OMNeT++. z <= 0 deja que el plugin use su altura de despliegue."""
+        coordenadas OMNeT++. z <= 0 deja que el plugin use su altura de despliegue.
+        reason: texto con el motivo, que el plugin muestra en un aviso."""
         return self._publish({"type": "DEPLOY", "gnb_index": int(gnb_index),
                               "x": float(x), "y": float(y), "z": float(z),
-                              "speed": float(speed)})
+                              "speed": float(speed), "reason": str(reason)})
  
-    def send_recall(self, gnb_index):
+    def send_recall(self, gnb_index, reason=""):
         """Manda a la base el UAV que lleva gNodeB[gnb_index]. Tras cargar
-        queda en STANDBY."""
-        return self._publish({"type": "RECALL", "gnb_index": int(gnb_index)})
+        queda en STANDBY. reason: motivo, que el plugin muestra en un aviso."""
+        return self._publish({"type": "RECALL", "gnb_index": int(gnb_index),
+                              "reason": str(reason)})
  
     def close(self):
         try:

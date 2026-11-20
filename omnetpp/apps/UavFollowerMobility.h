@@ -33,11 +33,19 @@ namespace veins { class TraCIScenarioManager; }
  *
  * Antes de que el UAV aparezca por primera vez en SUMO, el gNodeB se queda en
  * su posicion inicial (initialX/Y/Z).
+ *
+ * Relevo (partnerSumoId, modo IAB): el modulo puede ir en dos UAVs, el suyo
+ * y su pareja de relevo. Sigue a uno ("activo") y, cuando este deja la
+ * mision (vuelve a la base, carga...), pasa a la pareja si esta en MISSION
+ * (el relevo ya ha llegado) o en STANDBY (para que el gemelo la despliegue).
+ * getSumoId() y getUavState() devuelven siempre los del UAV activo.
  */
 class UavFollowerMobility : public inet::MovingMobilityBase
 {
   protected:
-    std::string sumoId;
+    std::string sumoId;          // UAV que se sigue ahora (el "activo")
+    std::string partnerId;       // pareja de relevo ("" = sin pareja)
+    std::string partnerState = "UNKNOWN";
     veins::TraCIScenarioManager *manager = nullptr;
     bool presentInSumo = false;
 
@@ -69,6 +77,9 @@ class UavFollowerMobility : public inet::MovingMobilityBase
     virtual void move() override;
     void readAltitude();
     void readState();
+    std::string readStateOf(const std::string& id, const std::string& current);
+    bool isInSumo(const std::string& id);
+    void checkRelief();
     void setParked(bool park);
 
   public:

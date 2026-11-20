@@ -12,6 +12,12 @@
 //     STANDBY, ABSENT o UNKNOWN) para que el gemelo ignore los UAVs que no
 //     están en misión.
 //
+// Modo IAB:
+//   - El GNB_Report incluye "node" (nombre del modulo: gnbDonor, duDonor,
+//     gnbIso, relayDu[i]...), para que el gemelo distinga cada estacion.
+//   - "sumo_id" se lee en cada report: con relevo por bateria el modulo pasa
+//     del UAV que se retira a su pareja (UavFollowerMobility.partnerSumoId).
+//
 // Cambios aparcamiento:
 //   - Si el gNodeB va en un UAV, la posición que se reporta es la REAL del
 //     UAV (getUavPosition()), aunque el gNodeB esté aparcado fuera del
@@ -216,6 +222,7 @@ void GnbSender::sendGnbInfo()
     std::string uavState = "UNKNOWN";
     bool parked = false;
     if (auto *follower = dynamic_cast<UavFollowerMobility*>(mobility)) {
+        sumoId = follower->getSumoId();     // cambia si hay relevo (modo IAB)
         uavState = follower->getUavState();
         pos = follower->getUavPosition();
         parked = follower->isParked();
@@ -230,6 +237,7 @@ void GnbSender::sendGnbInfo()
          << "\"timestamp\":" << simTime().dbl() << ","
          << "\"gnb_id\":" << macNodeId << ","
          << "\"gnb_index\":" << gnbIndex << ","
+         << "\"node\":\"" << getParentModule()->getFullName() << "\","
          << "\"sumo_id\":\"" << sumoId << "\","
          << "\"uav_state\":\"" << uavState << "\","
          << "\"parked\":" << (parked ? "true" : "false") << ","

@@ -1,0 +1,21 @@
+<config>
+    <!-- ==================================================================
+         Redes radio: una por salto, como las portadoras del .ini.
+         Asi el configurador ve el camino completo
+           server - router - upf - gnbA ))) mtU - duU ))) mtB - gnbB ))) car
+         y calcula todas las rutas el solo.
+         ================================================================== -->
+    <wireless id="salto1" hosts="gnbA mtU" interfaces="cellular"/>   <!-- UAV - donante  -->
+    <wireless id="salto2" hosts="duU mtB"  interfaces="cellular"/>   <!-- nodoB - UAV    -->
+    <wireless id="acceso" hosts="gnbB car" interfaces="cellular"/>   <!-- coche - nodoB  -->
+
+    <!-- ==================================================================
+         Direcciones (en cada interfaz gana la primera regla que coincide)
+         ================================================================== -->
+    <interface hosts="gnbA mtU" names="cellular" address="10.0.x.x" netmask="255.255.0.0"/>
+    <interface hosts="duU mtB"  names="cellular" address="10.2.x.x" netmask="255.255.0.0"/>
+    <interface hosts="gnbB car" names="cellular" address="10.1.x.x" netmask="255.255.0.0"/>
+
+    <!-- Todo lo cableado (incluidos los cables internos MT - DU) -->
+    <interface hosts="*" address="192.168.x.x" netmask="255.255.255.0"/>
+</config>

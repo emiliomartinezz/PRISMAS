@@ -2,6 +2,10 @@
 // Aplicación que envía posición y métricas de red del UE
 // Formato: JSON {"type":"UE_Report","ue_id":...,...}
 //
+// Modo IAB: con reportType = "MT_Report" lo usan tambien los MT de los relays
+// (relayMt[i], mtIso) para mandar al gemelo la SINR de su salto. Todos los
+// reports llevan "node" (nombre del modulo).
+//
 // Cambios paso 1 (coches = UEs creados/destruidos por Veins):
 //   - La suscripción a measuredSinrUl se hace en el cellularNic de ESTE UE
 //     en lugar de en el systemModule. nrChannelModel cuelga de cellularNic,
@@ -36,6 +40,8 @@ void UESender::initialize(int stage)
         destPort = par("destPort");
         sendInterval = par("sendInterval");
         startTime = par("startTime");
+        reportType = par("reportType").stdstringValue();
+        nodeName = getParentModule()->getFullName();
 
         packetsSent = 0;
         packetSentSignal = registerSignal("packetSent");
@@ -258,7 +264,8 @@ void UESender::sendUE_Report()
     std::ostringstream json;
     json << std::fixed << std::setprecision(3);
     json << "{"
-         << "\"type\":\"UE_Report\","
+         << "\"type\":\"" << reportType << "\","
+         << "\"node\":\"" << nodeName << "\","
          << "\"ue_id\":" << ueNodeId << ","
          << "\"ue_index\":" << ueIndex << ","
          << "\"timestamp\":" << simTime().dbl() << ","

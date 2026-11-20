@@ -18,6 +18,8 @@ con la clave "cmd":
     {"cmd": "DEPLOY", "uav_id", "x", "y", "z", "speed"}
     {"cmd": "RECALL", "uav_id"}
 
+DEPLOY y RECALL traen tambien "reason" (motivo, texto) si el gemelo lo envia.
+
 Las coordenadas vienen en el sistema de OMNeT++, que Veins obtiene a partir
 del de SUMO invirtiendo el eje Y y sumando un margen. Aqui se deshace esa
 transformacion antes de devolverlas.
@@ -137,6 +139,7 @@ class DTLink:
             "y": y_sumo,
             "z": float(m.get("z", 0.0)),
             "speed": float(m.get("speed", 0.0)),
+            "reason": str(m.get("reason", "")),
         }
 
     # ----------------------------------------------------------------- lectura
@@ -162,7 +165,8 @@ class DTLink:
             elif mtype == "DEPLOY":
                 out.append(self._target("DEPLOY", msg))
             elif mtype == "RECALL":
-                out.append({"cmd": "RECALL", "uav_id": int(msg["gnb_index"])})
+                out.append({"cmd": "RECALL", "uav_id": int(msg["gnb_index"]),
+                            "reason": str(msg.get("reason", ""))})
         except (KeyError, ValueError, TypeError) as e:
             print(f"[DTLink] Orden {mtype} mal formada, descartada: {e}")
         return out

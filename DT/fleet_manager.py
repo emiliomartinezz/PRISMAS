@@ -4,16 +4,18 @@ fleet_manager.py — despliegue bajo demanda de los UAVs desde el gemelo digital
 Los UAVs arrancan en STANDBY en su base. En cada ciclo de optimizacion el
 gemelo:
 
-  1. Busca UEs SIN COBERTURA: los que estan asociados a un gNodeB cuyo UAV no
-     esta en mision (un dron posado en la base no cuenta como cobertura) o
-     cuyo SINR esta por debajo de DEMAND_SINR_THRESHOLD.
+  1. Busca UEs SIN COBERTURA: los que tienen un SINR por debajo de
+     DEMAND_SINR_THRESHOLD, y los asociados a un gNodeB que no da servicio
+     (UAV que no esta en mision, o sin asociar) salvo que otra estacion activa
+     les cubra (ver REDUNDANCIA).
   2. Los agrupa por cercania (radio DEPLOY_RADIUS). Cada grupo con al menos
      DEPLOY_MIN_UES UEs y sin ningun UAV activo cerca es una demanda.
   3. Si la demanda se mantiene DEPLOY_CONFIRM_TIME segundos seguidos, despierta
      el UAV en STANDBY mas cercano a cada grupo (orden DEPLOY al plugin, con el
      centroide del grupo como destino), respetando el limite de PUESTOS.
-  4. Los UAVs en mision que se quedan sin UEs durante RECALL_IDLE_TIME vuelven
-     a la base (orden RECALL) y, tras cargar, quedan otra vez en STANDBY.
+  4. Los UAVs en mision que no tienen UEs exclusivos (UEs sin otra estacion
+     activa que les cubra) durante RECALL_IDLE_TIME vuelven a la base (orden
+     RECALL) y, tras cargar, quedan otra vez en STANDBY.
      Tras cualquier despegue (ordenado por el gemelo o un relevo por bateria
      que decide el plugin) hay RECALL_GRACE segundos en los que no se cuenta
      el tiempo ocioso, para que el UAV llegue a su destino y los UEs hagan
@@ -36,6 +38,15 @@ es de UAV ("UNKNOWN"). El fleet manager lo trata como cobertura siempre activa:
 los coches que sirve con buena SINR estan cubiertos y no hacen despegar a
 nadie. No ocupa puesto, no se despliega, no se retira y no cuenta para deducir
 las parejas de relevo.
+
+REDUNDANCIA: una estacion "cubre" a un UE si es otro UAV en mision a menos de
+REDUNDANT_RADIUS, o una estacion fija que ya le ha dado buena SINR en su celda
+(rejilla de REDUNDANCY_CELL m que el gestor aprende con las medidas de los UEs).
+Se usa para retirar los UAVs que sobran y para no contar como demanda a un UE
+que hara handover a otra estacion que ya le cubre.
+
+DEPLOY y RECALL llevan un motivo en texto ("reason"), que el plugin muestra en
+un aviso y que queda en fleet_events.
 
 Una vez en mision, el reposicionamiento fino lo sigue haciendo el algoritmo
 del gemelo (centroide, centroide ponderado o k-means): este modulo solo decide
@@ -64,12 +75,12 @@ from collections import defaultdict
 
 # ================= CONFIGURACION DEL MODO BAJO DEMANDA =================
 
-ENABLE_ON_DEMAND = True        # Debe coincidir con "On Demand Mode" del plugin
+ENABLE_ON_DEMAND = True       # Debe coincidir con "On Demand Mode" del plugin
 FLEET_INTERVAL = 2.0           # s de simulacion entre decisiones de flota
 
 # Puestos: igual que "Number of UAVs" en config.json del plugin. Si hay
 # parejas de relevo ("Relay Mode") se deduce solo del numero de gNodeBs.
-FLEET_SLOTS = 3
+FLEET_SLOTS = 2
 
 # UEs que llevan mas de este tiempo sin reportar (el coche ha salido de SUMO)
 # no cuentan como demanda. No se borran del grafo: solo se ignoran aqui.
@@ -102,18 +113,31 @@ PENDING_TIMEOUT = 30.0         # s. Si el UAV no pasa a MISSION en este tiempo,
 
 # Retirada
 RECALL_MAX_UES = 0             # Un UAV con <= este numero de UEs esta ocioso
-RECALL_IDLE_TIME = 60.0        # s seguidos ocioso antes de mandarlo a la base
+RECALL_IDLE_TIME = 30.0        # s seguidos ocioso antes de mandarlo a la base
 RECALL_GRACE = 60.0            # s tras el despegue en los que no empieza a
                                # contar el tiempo ocioso (al principio aun no
                                # tiene UEs asociados). Minimo para retirar un
                                # UAV: RECALL_GRACE + RECALL_IDLE_TIME
-REDUNDANT_RADIUS = DEPLOY_RADIUS  
-FIXED_REDUNDANT_RADIUS = 150.0   # m. Igual, pero para estaciones fijas
-                                    # (torres a 25 m con UMa: alcanzan menos) # m. Un UE no depende de un UAV si hay otra
-                                   # estacion activa (UAV en mision o fija) a
-                                   # menos de esta distancia. Igual que
-                                   # DEPLOY_RADIUS para que retirada y
-                                   # despliegue no se contradigan
+# Redundancia: un UAV puede retirarse aunque tenga UEs si TODOS ellos tienen
+# otra estacion activa que YA HA DEMOSTRADO darles buena senal en su zona.
+# Mismo criterio que el despliegue (SINR), no la distancia: si no, al retirar
+# el UAV los UEs caen por debajo del umbral y se despliega otro al momento.
+# Para ello el gestor aprende, en una rejilla propia, la SINR que da cada
+# estacion en cada celda (con las medidas de los UEs que sirve).
+REDUNDANT_RADIUS = DEPLOY_RADIUS   # m. Entre UAVs se usa la distancia: un UE no
+                               # depende de su UAV si hay otro UAV activo a menos
+                               # de esto. (Con la SINR aprendida casi nunca se
+                               # cumplia, porque los UAVs se mueven sin parar.)
+                               # La rejilla de SINR de abajo se usa SOLO con las
+                               # estaciones fijas, que es donde un RECALL por
+                               # distancia provocaba un DEPLOY a los pocos segundos
+REDUNDANCY_CELL = 50.0         # m. Lado de la celda de la rejilla de aprendizaje
+REDUNDANCY_MARGIN = 3.0        # dB por encima de DEMAND_SINR_THRESHOLD para dar
+                               # por buena la otra estacion (histeresis)
+REDUNDANCY_MIN_SAMPLES = 3     # medidas minimas en la celda para fiarse
+REDUNDANCY_MOVE_TOL = 50.0     # m. Si la estacion se ha movido mas que esto
+                               # desde que se midio la celda, la medida no vale
+                               # (las fijas no se mueven: su medida dura siempre)
 MIN_ACTIVE_UAVS = 0            # UAVs que se mantienen en el aire aunque esten
                                # ociosos
 
@@ -140,6 +164,7 @@ class FleetManager:
         self.events = []             # Registro para el informe final
         self.relay_pairs = False     # se deduce de los gNodeBs que se ven
         self._layout_seen = None     # ultimo numero de gNodeBs analizado
+        self.cell_memory = {}        # (fila, col, gnb_id) -> {'sinr','n','sx','sy'}
         state = "ACTIVO" if self.enabled else "DESACTIVADO"
         print(f"[Fleet] Modo bajo demanda {state} (SINR<{DEMAND_SINR_THRESHOLD} dB, "
               f"radio {DEPLOY_RADIUS} m, min {DEPLOY_MIN_UES} UEs)")
@@ -233,6 +258,8 @@ class FleetManager:
                 print(f"[Fleet] {len(fixed)} estacion(es) fija(s): "
                       + ", ".join(f"gNodeB[{g['gnb_index']}]" for g in fixed)
                       + " (cobertura siempre activa)")
+        self._fixed = fixed
+        self._learn_coverage(ues, gnbs + fixed)
         self._detect_fleet_layout(gnbs)
         self._detect_takeoffs(gnbs, sim_time)
         self._refresh_pending(gnbs, sim_time)
@@ -312,12 +339,18 @@ class FleetManager:
 
     # ------------------------------------------------------------ despliegue
 
-    def _uncovered(self, ues, active_ids):
+    def _uncovered(self, ues, active_ids, stations):
         out = []
         for u in ues:
             served_by_active = u['master_id'] in active_ids
             if not served_by_active:
-                out.append(u)
+                # Su estacion no da servicio (p. ej. un UAV que vuelve a la base
+                # y aun no les ha soltado). Si otra estacion activa ya ha
+                # demostrado buena senal en su celda, haran handover a ella:
+                # no es demanda. Sin esto, cada RECALL por redundancia provocaba
+                # un DEPLOY a los pocos segundos.
+                if not any(self._has_cover(u, o) for o in stations):
+                    out.append(u)
             elif -998 < u['sinr'] < DEMAND_SINR_THRESHOLD:
                 out.append(u)
         return out
@@ -344,7 +377,8 @@ class FleetManager:
         return clusters
 
     def _deploy(self, ues, active, standby, active_ids, t):
-        uncovered = self._uncovered(ues, active_ids)
+        stations = list(active) + list(getattr(self, '_fixed', []))
+        uncovered = self._uncovered(ues, active_ids, stations)
         clusters = [c for c in self._cluster(uncovered, DEPLOY_RADIUS)
                     if len(c['ues']) >= DEPLOY_MIN_UES]
 
@@ -387,14 +421,15 @@ class FleetManager:
             # El puesto queda ocupado: su pareja ya no esta disponible
             slot = self.slot_of(g['gnb_index'])
             available = [s for s in available if self.slot_of(s['gnb_index']) != slot]
+            reason = self._deploy_reason(c)
             if self.dt.plugin.send_deploy(g['gnb_index'], c['x'], c['y'],
-                                          DEPLOY_ALTITUDE, DEPLOY_SPEED):
+                                          DEPLOY_ALTITUDE, DEPLOY_SPEED, reason):
                 self.pending[g['gnb_index']] = {'t': t, 'x': c['x'], 'y': c['y']}
                 self.transit[g['gnb_index']] = {'x': c['x'], 'y': c['y']}
                 self._log(t, 'DEPLOY', g['gnb_index'], x=c['x'], y=c['y'],
-                          num_ues=len(c['ues']))
-                print(f"[Fleet] >>> DEPLOY gNodeB[{g['gnb_index']}] -> "
-                      f"({c['x']:.0f}, {c['y']:.0f}) para {len(c['ues'])} UEs")
+                          num_ues=len(c['ues']), reason=reason)
+                print(f"[Fleet] t={t:.0f}s >>> DEPLOY gNodeB[{g['gnb_index']}] -> "
+                      f"({c['x']:.0f}, {c['y']:.0f}) para {len(c['ues'])} UEs: {reason}")
         self.demand_since = None
 
     def _retarget_transit(self, demand, t):
@@ -443,13 +478,46 @@ class FleetManager:
 
     # -------------------------------------------------------------- retirada
 
+    def _cell(self, x, y):
+        return int(x // REDUNDANCY_CELL), int(y // REDUNDANCY_CELL)
+
+    def _learn_coverage(self, ues, stations):
+        """Apunta la SINR que cada estacion da en cada celda, con la medida
+        actual de cada UE y su estacion servidora. La medida queda ligada a la
+        posicion de la estacion: si un UAV se mueve, lo aprendido deja de valer."""
+        pos = {g['gnb_id']: (g['x'], g['y']) for g in stations
+               if g['fixed'] or g['state'] == 'MISSION'}
+        for u in ues:
+            if u['sinr'] <= -998 or u['master_id'] not in pos:
+                continue
+            sx, sy = pos[u['master_id']]
+            key = self._cell(u['x'], u['y']) + (u['master_id'],)
+            e = self.cell_memory.get(key)
+            if e is None or self._dist(e['sx'], e['sy'], sx, sy) > REDUNDANCY_MOVE_TOL:
+                self.cell_memory[key] = {'sinr': u['sinr'], 'n': 1, 'sx': sx, 'sy': sy}
+            else:
+                e['sinr'] = 0.3 * u['sinr'] + 0.7 * e['sinr']
+                e['n'] += 1
+
+    def _covered_by(self, u, o):
+        """True si la estacion o ya ha dado buena SINR en la celda del UE u."""
+        e = self.cell_memory.get(self._cell(u['x'], u['y']) + (o['gnb_id'],))
+        return (e is not None
+                and e['n'] >= REDUNDANCY_MIN_SAMPLES
+                and self._dist(e['sx'], e['sy'], o['x'], o['y']) <= REDUNDANCY_MOVE_TOL
+                and e['sinr'] >= DEMAND_SINR_THRESHOLD + REDUNDANCY_MARGIN)
+
+    def _has_cover(self, u, o):
+        """Criterio mixto: una estacion fija cubre al UE si ya le ha dado buena
+        SINR en su celda; otro UAV, si esta a menos de REDUNDANT_RADIUS."""
+        if o.get('fixed'):
+            return self._covered_by(u, o)
+        return self._dist(u['x'], u['y'], o['x'], o['y']) <= REDUNDANT_RADIUS
+
     def _depends_on(self, u, others):
-        """True si el UE u no tiene ninguna otra estacion activa cerca."""
-        for o in others:
-            r = FIXED_REDUNDANT_RADIUS if o.get('fixed') else REDUNDANT_RADIUS
-            if self._dist(u['x'], u['y'], o['x'], o['y']) <= r:
-                return False
-        return True
+        """True si el UE u no tiene ninguna otra estacion activa que le cubra."""
+        return not any(self._has_cover(u, o) for o in others)
+
     def _recall(self, ues, active, fixed, t):
         by_master = defaultdict(list)
         for u in ues:
@@ -480,17 +548,54 @@ class FleetManager:
                 continue
             if n_active <= MIN_ACTIVE_UAVS:
                 break
-            if self.dt.plugin.send_recall(idx):
+            reason = self._recall_reason(mine, others, t - since)
+            if self.dt.plugin.send_recall(idx, reason):
                 self.recalled[idx] = t
                 self.idle_since.pop(idx, None)
                 n_active -= 1
                 # Ya no cuenta como cobertura para decidir sobre los demas:
                 # asi nunca se retiran a la vez dos UAVs que se cubren entre si
                 stations = [s for s in stations if s['gnb_index'] != idx]
-                self._log(t, 'RECALL', idx, num_ues=len(mine))
-                print(f"[Fleet] <<< RECALL gNodeB[{idx}]: {t - since:.0f}s sin UEs "
-                      f"exclusivos ({len(mine)} UEs, todos con otra estacion a "
-                      f"< {REDUNDANT_RADIUS:.0f} m)")
+                self._log(t, 'RECALL', idx, num_ues=len(mine), reason=reason)
+                print(f"[Fleet] t={t:.0f}s <<< RECALL gNodeB[{idx}]: {reason}")
+
+    # ------------------------------------------------------- motivos (avisos)
+
+    @staticmethod
+    def _ue_name(u):
+        return f"UE[{u['ue_index']}]" if u.get('ue_index') is not None else "un UE"
+
+    def _deploy_reason(self, c):
+        """Texto corto con el motivo de un DEPLOY, para el aviso del plugin.
+        Distingue los dos motivos de _uncovered: SINR por debajo del umbral, o
+        UE servido por una estacion que no da servicio (UAV que vuelve a la
+        base, sin asociar...) sin ninguna otra que le cubra."""
+        ues = c['ues']
+        low = [u for u in ues if -998 < u['sinr'] < DEMAND_SINR_THRESHOLD]
+        if low:
+            worst = min(low, key=lambda u: u['sinr'])
+            detail = (f"{self._ue_name(worst)} con {worst['sinr']:.1f} dB "
+                      f"(< {DEMAND_SINR_THRESHOLD:.0f} dB)")
+        else:
+            detail = (f"{self._ue_name(ues[0])} sin estacion activa que le de "
+                      f"servicio")
+        if len(ues) == 1:
+            return f"{detail}: sin cobertura"
+        return f"{len(ues)} UEs sin cobertura. Peor: {detail}"
+
+    def _recall_reason(self, mine, others, idle_for):
+        """Texto corto con el motivo de un RECALL, para el aviso del plugin."""
+        if not mine:
+            return f"Sin UEs conectados desde hace {idle_for:.0f} s"
+        covering = []
+        for o in others:
+            if any(self._has_cover(u, o) for u in mine):
+                name = f"gNodeB[{o['gnb_index']}]"
+                covering.append(f"la antena fija {name}" if o.get('fixed') else name)
+        who = " y ".join(covering) if covering else "otra estacion"
+        n = len(mine)
+        return (f"Redundante: {'su UE ya tiene' if n == 1 else f'sus {n} UEs ya tienen'} "
+                f"cobertura de {who}")
 
     # ------------------------------------------------------------- registro
 
