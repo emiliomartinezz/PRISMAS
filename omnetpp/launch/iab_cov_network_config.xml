@@ -1,0 +1,20 @@
+<config>
+    <!-- ==================================================================
+         Direcciones (modo IAB con cobertura). Como en la red principal: las
+         interfaces radio en 10.0.0.0/8 (los coches reciben una 10.x.x.x al
+         crearse) y lo cableado en 192.168.x.x.
+         ================================================================== -->
+    <interface hosts="tower uavDu* uavMt*" names="cellular"
+               address="10.x.x.x" netmask="255.0.0.0"/>
+    <interface hosts="*" address="192.168.x.x" netmask="255.255.255.0"/>
+
+    <!-- ==================================================================
+         Rutas automaticas SOLO para el nucleo y la torre. Para el
+         configurador todas las interfaces radio son una misma red, asi que a
+         los UAVs les mandaria el trafico por su propia radio. Sus rutas las
+         pone el RelayRegistrar (addRoutes = true en el .ini): el DU todo por
+         su MT (y su telemetria por el cable C2), el MT su DU por el cable y
+         lo demas por la radio.
+         ================================================================== -->
+    <autoroute sourceHosts="server router upf tower"/>
+</config>

@@ -52,7 +52,8 @@ class GtpUserRelay : public omnetpp::cSimpleModule
     long numDlNested_ = 0;   // tuneles interiores puestos (en total)
     int maxDlDepth_ = 0;     // maximo de tuneles interiores en un mismo paquete
     long numDlDropped_ = 0;  // paquetes sin camino (algun MT desconectado)
-    bool dlAnnounced_ = false;
+    long numPathChanges_ = 0; // cambios de camino de bajada (cambios de padre)
+    std::map<MacNodeId, std::string> lastPath_;  // estacion destino -> ultimo camino
 
     static const int MAX_RELAY_HOPS = 16;
 

@@ -8,6 +8,7 @@
 
 #include "GtpUserRelay.h"
 
+#include <cstring>
 #include <iostream>
 
 #include "corenetwork/trafficFlowFilter/TftControlInfo_m.h"
@@ -281,15 +282,25 @@ void GtpUserRelay::tunnelTowardsBs(Packet *datagram, MacNodeId bsId)
         numDlNested_ += inner;
         if (inner > maxDlDepth_)
             maxDlDepth_ = inner;
-        if (!dlAnnounced_) {
-            std::cout << "[GtpUserRelay] " << getParentModule()->getFullName()
-                      << ": primer paquete de bajada a traves de relays en t=" << simTime()
-                      << " (camino:";
-            for (int j = (int)chain.size() - 1; j >= 0; j--)
-                std::cout << " " << binder_->getModuleNameByMacNodeId(chain[j]);
-            std::cout << ")" << std::endl;
-            dlAnnounced_ = true;
+    }
+
+    // Aviso cuando cambia el camino hacia una estacion (primer paquete o
+    // cambio de padre de algun MT de la cadena)
+    std::string path;
+    for (int j = (int)chain.size() - 1; j >= 0; j--) {
+        const char *full = binder_->getModuleNameByMacNodeId(chain[j]);
+        const char *dot = strchr(full, '.');
+        path += std::string(path.empty() ? "" : " -> ") + (dot ? dot + 1 : full);
+    }
+    auto it = lastPath_.find(bsId);
+    if (it == lastPath_.end() || it->second != path) {
+        if (inner > 0 || it != lastPath_.end()) {
+            std::cout << "[GtpUserRelay] t=" << simTime() << " camino de bajada: " << path
+                      << " (" << chain.size() << " salto(s) de radio hasta la estacion)" << std::endl;
+            if (it != lastPath_.end())
+                numPathChanges_++;
         }
+        lastPath_[bsId] = path;
     }
 }
 
@@ -389,4 +400,5 @@ void GtpUserRelay::finish()
     recordScalar("tunelesAnidadosBajada", numDlNested_);
     recordScalar("profundidadMaximaBajada", maxDlDepth_);
     recordScalar("paquetesBajadaSinCamino", numDlDropped_);
+    recordScalar("cambiosDeCaminoBajada", numPathChanges_);
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<!-- Igual que launch.xml pero con madrid_sin_coches.sumocfg (sin rutas):
+     el escenario de Madrid sin coches, solo con los UAVs del plugin -->
+<launch>
+    <copy file="madrid.net.xml" />
+    <copy file="madrid.poly.xml" />
+    <copy file="madrid.vtypes.xml" />
+    <copy file="madrid_sin_coches.sumocfg" type="config" />
+</launch>

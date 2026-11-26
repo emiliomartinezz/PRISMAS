@@ -6,6 +6,11 @@
 // (relayMt[i], mtIso) para mandar al gemelo la SINR de su salto. Todos los
 // reports llevan "node" (nombre del modulo).
 //
+// Si la capa fisica NR del MT es NRPhyUeIab (modo IAB con cobertura), el
+// MT_Report lleva ademas "candidates": la SINR de bajada medida en la portadora
+// de backhaul con cada estacion que oye (torre y DUs), para que el gemelo
+// elija el padre con medidas y no solo con el modelo.
+//
 // Cambios paso 1 (coches = UEs creados/destruidos por Veins):
 //   - La suscripción a measuredSinrUl se hace en el cellularNic de ESTE UE
 //     en lugar de en el systemModule. nrChannelModel cuelga de cellularNic,
@@ -21,6 +26,7 @@
 #include "inet/networklayer/common/L3AddressResolver.h"
 #include "inet/common/ModuleAccess.h"
 #include "common/binder/Binder.h"
+#include "NRPhyUeIab.h"
 #include <sstream>
 #include <iomanip>
 
@@ -277,8 +283,28 @@ void UESender::sendUE_Report()
          << "\"network\":{"
          << "\"sinr\":" << lastSinr << ","
          << "\"master_id\":" << lastMasterNodeId
-         << "}"
          << "}";
+
+    // Medidas de los padres candidatos (solo MT con NRPhyUeIab)
+    if (cellularNic != nullptr) {
+        auto *iabPhy = dynamic_cast<NRPhyUeIab *>(cellularNic->getSubmodule("nrPhy"));
+        if (iabPhy != nullptr) {
+            json << ",\"candidates\":[";
+            bool first = true;
+            for (const auto& kv : iabPhy->getCandidates()) {
+                double age = (simTime() - kv.second.time).dbl();
+                if (age > 5.0)
+                    continue;   // estacion que ya no se oye (p. ej. aparcada)
+                json << (first ? "" : ",")
+                     << "{\"id\":" << kv.first
+                     << ",\"sinr_dl\":" << kv.second.sinrDl
+                     << ",\"age\":" << age << "}";
+                first = false;
+            }
+            json << "]";
+        }
+    }
+    json << "}";
 
     std::string data = json.str();
 

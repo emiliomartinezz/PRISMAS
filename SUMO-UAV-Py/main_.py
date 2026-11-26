@@ -477,6 +477,17 @@ class UAVSimulation:
             except traci.TraCIException:
                 pass  # el UAV aun no existe o ya se elimino de SUMO
 
+    def publish_parent(self, veh_id, parent):
+        # Modo IAB con cobertura: padre de backhaul del UAV que decide el
+        # gemelo ("tower" o "uav<k>"). Se publica como parametro generico del
+        # vehiculo y OMNeT++ (IabParentController) engancha el MT del UAV a esa
+        # estacion.
+        if self.omnet_mode:
+            try:
+                traci.vehicle.setParameter(veh_id, "iab_parent", parent)
+            except traci.TraCIException:
+                pass  # el UAV aun no existe o ya se elimino de SUMO
+
     def send_uav_home(self, uav_id, step):
         """Reescribe la ruta del UAV para que vuelva a su base desde donde esta."""
         key = str(uav_id)
@@ -623,6 +634,7 @@ class UAVSimulation:
             dt_deploy = {}       # uav_id -> orden DEPLOY pendiente de aplicar
             dt_recall = set()    # uav_id con orden RECALL pendiente
             dt_recall_reason = {}  # uav_id -> motivo del RECALL (para el aviso)
+            dt_parent = {}       # uav_id -> padre de backhaul (modo IAB con cobertura)
 
             if self.local_gui:
                 user_input_thread = threading.Thread(target=self.get_user_input)
@@ -650,6 +662,8 @@ class UAVSimulation:
                             dt_deploy[uid] = cmd
                             dt_recall.discard(uid)
                             dt_targets.pop(uid, None)
+                        elif cmd["cmd"] == "PARENT":
+                            dt_parent[uid] = cmd["parent"]
                         elif cmd["cmd"] == "RECALL":
                             dt_recall.add(uid)
                             dt_recall_reason[uid] = cmd.get("reason", "")
@@ -703,6 +717,8 @@ class UAVSimulation:
                             print(f"[DT] RECALL ignorado: UAV {uav_id} esta en {uav_state[key]}")
 
                     self.publish_state(f"uav{uav_id}", uav_state[str(uav_id)])
+                    if uav_id in dt_parent:
+                        self.publish_parent(f"uav{uav_id}", dt_parent[uav_id])
                     if uav_state[str(uav_id)] == "STANDBY":
                         veh_id = f"uav{uav_id}"
                         home = self.uav_home[uav_id]

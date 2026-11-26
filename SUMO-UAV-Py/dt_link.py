@@ -10,6 +10,11 @@ suscribe en el broker MQTT al topic donde el gemelo publica las ordenes:
      "moves": [{"gnb_index": 1, "x": 562.7, "y": 689.0, "z": 60.0, "speed": 20.0}, ...]}
     {"type": "DEPLOY", "gnb_index": 2, "x": 900.0, "y": 400.0, "z": 0.0, "speed": 20.0}
     {"type": "RECALL", "gnb_index": 2}
+    {"type": "IAB_PARENTS", "parents": [{"gnb_index": 1, "parent": "tower"},
+                                        {"gnb_index": 3, "parent": "uav1"}]}
+
+IAB_PARENTS (modo IAB con cobertura) trae el padre de backhaul de cada UAV:
+"tower" (la torre) u otro UAV ("uav<k>"). No lleva coordenadas.
 
 poll() devuelve una lista de ordenes, en el orden en que llegaron, cada una
 con la clave "cmd":
@@ -17,6 +22,7 @@ con la clave "cmd":
     {"cmd": "MOVE",   "uav_id", "x", "y", "z", "speed"}
     {"cmd": "DEPLOY", "uav_id", "x", "y", "z", "speed"}
     {"cmd": "RECALL", "uav_id"}
+    {"cmd": "PARENT", "uav_id", "parent"}
 
 DEPLOY y RECALL traen tambien "reason" (motivo, texto) si el gemelo lo envia.
 
@@ -167,6 +173,13 @@ class DTLink:
             elif mtype == "RECALL":
                 out.append({"cmd": "RECALL", "uav_id": int(msg["gnb_index"]),
                             "reason": str(msg.get("reason", ""))})
+            elif mtype == "IAB_PARENTS":
+                for m in msg.get("parents", []):
+                    try:
+                        out.append({"cmd": "PARENT", "uav_id": int(m["gnb_index"]),
+                                    "parent": str(m["parent"])})
+                    except (KeyError, ValueError, TypeError) as e:
+                        print(f"[DTLink] Padre IAB mal formado, descartado: {e}")
         except (KeyError, ValueError, TypeError) as e:
             print(f"[DTLink] Orden {mtype} mal formada, descartada: {e}")
         return out

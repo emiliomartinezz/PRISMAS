@@ -1,0 +1,13 @@
+<config>
+    <!-- ==================================================================
+         Direcciones de [Config IABCoberturaLejos]: las de
+         iab_cov_network_config.xml mas el UE fijo de prueba (testUe), que
+         no es un coche de Veins y necesita direccion y rutas del
+         configurador.
+         ================================================================== -->
+    <interface hosts="tower uavDu* uavMt* testUe" names="cellular"
+               address="10.x.x.x" netmask="255.0.0.0"/>
+    <interface hosts="*" address="192.168.x.x" netmask="255.255.255.0"/>
+
+    <autoroute sourceHosts="server router upf tower testUe"/>
+</config>

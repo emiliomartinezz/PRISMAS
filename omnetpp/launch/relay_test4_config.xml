@@ -1,0 +1,10 @@
+<config>
+    <!-- Igual que la red IAB: radio en 10.0.0.0/8, cables en 192.168.x.x -->
+    <interface hosts="gnbA duA duB mtA mtB car1 car2" names="cellular"
+               address="10.x.x.x" netmask="255.0.0.0"/>
+    <interface hosts="*" address="192.168.x.x" netmask="255.255.255.0"/>
+
+    <!-- Rutas automaticas solo para el nucleo, el donante y los coches.
+         Las de los UAV (MT y DU) las pone el RelayRegistrar. -->
+    <autoroute sourceHosts="server router upf gnbA car1 car2"/>
+</config>
