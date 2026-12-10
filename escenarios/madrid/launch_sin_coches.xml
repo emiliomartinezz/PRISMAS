@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- Escenario 'madrid' sin coches (madrid_sin_coches.sumocfg): solo los UAVs
+     del plugin. Lo usa [Config IABCoberturaLejos]. Rutas relativas a
+     omnetpp/launch -->
+<launch>
+    <copy file="../../escenarios/madrid/madrid.net.xml" name="madrid.net.xml" />
+    <copy file="../../escenarios/madrid/madrid.poly.xml" name="madrid.poly.xml" />
+    <copy file="../../escenarios/madrid/madrid.vtypes.xml" name="madrid.vtypes.xml" />
+    <copy file="../../escenarios/madrid/madrid_sin_coches.sumocfg" name="madrid_sin_coches.sumocfg" type="config" />
+</launch>

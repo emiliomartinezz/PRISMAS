@@ -513,7 +513,7 @@ class UAVSimulation:
         if not edges:
             raise RuntimeError("No edges in SUMO network")
         size = 10.0
-        dummy_edge = edges[20]
+        dummy_edge = self.config.get("UAV Spawn Edge") or edges[20]
         pid = "wind_label"
         if "dummy" not in traci.route.getIDList():
             traci.route.add("dummy", [dummy_edge])
@@ -729,7 +729,8 @@ class UAVSimulation:
                                 laneIndex=-1,
                                 x=home[0], 
                                 y=home[1], 
-                                keepRoute=2
+                                keepRoute=2,
+                                matchThreshold=0.01
                             )
                             self.publish_altitude(veh_id, home[2])
                         continue 
@@ -745,7 +746,8 @@ class UAVSimulation:
                                 laneIndex=-1,
                                 x=home[0],
                                 y=home[1],
-                                keepRoute=2
+                                keepRoute=2,
+                                matchThreshold=0.01
                             )
                             self.publish_altitude(veh_id, home[2])
 
@@ -826,7 +828,8 @@ class UAVSimulation:
                     laneIndex=0,
                     x=x_real,
                     y=y_real,
-                    keepRoute=2
+                    keepRoute=2,
+                    matchThreshold=0.01
                     )  
                     self.publish_altitude(veh_id, init_pos[2])
 

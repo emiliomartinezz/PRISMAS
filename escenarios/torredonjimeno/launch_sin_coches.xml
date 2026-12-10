@@ -1,0 +1,9 @@
+<?xml version="1.0"?>
+<!-- Escenario 'torredonjimeno' generado por preparar_mapa.py. Las rutas son
+     relativas a omnetpp/launch (donde esta omnetpp.ini) -->
+<launch>
+    <copy file="../../escenarios/torredonjimeno/torredonjimeno.net.xml" name="torredonjimeno.net.xml" />
+    <copy file="../../escenarios/torredonjimeno/torredonjimeno.poly.xml" name="torredonjimeno.poly.xml" />
+    <copy file="../../escenarios/torredonjimeno/torredonjimeno.vtypes.xml" name="torredonjimeno.vtypes.xml" />
+    <copy file="../../escenarios/torredonjimeno/torredonjimeno_sin_coches.sumocfg" name="torredonjimeno_sin_coches.sumocfg" type="config" />
+</launch>

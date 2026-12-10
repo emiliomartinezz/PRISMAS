@@ -28,12 +28,6 @@ Este repositorio extiende [SUMO-UAV-Py](https://github.com/TsioutisCh/SUMO-UAV-P
 ├── uavpy_gui.py                # Interfaz gráfica (Tkinter) de configuración
 ├── config.json                 # Configuración de la simulación y waypoints
 ├── sumo-launchd-multi.py       # Proxy multi-cliente para co-simulación con OMNeT++
-├── MadridScenario/
-│   ├── madrid.net.xml          # Red viaria de Madrid (SUMO)
-│   ├── madrid.rou.xml          # Rutas de tráfico vehicular
-│   ├── madrid.poly.xml         # Polígonos del escenario
-│   ├── madrid.vtypes.xml       # Tipos de vehículos
-│   └── madrid.sumocfg          # Configuración SUMO del escenario
 └── simulations/                # Archivos OMNeT++ / Veins
     ├── DronesNetwork.ned       # Definición de la red OMNeT++
     └── omnetpp.ini             # Configuración de la simulación OMNeT++
@@ -140,7 +134,7 @@ Seleccionando `"Manual"` en `Uav Model` se pueden definir manualmente todos los 
 
 ## Escenario
 
-El escenario por defecto es un área del centro de Madrid importada a SUMO. Los archivos de red viaria y rutas se encuentran en el directorio `MadridScenario/`. Para usar otro escenario, basta con actualizar las rutas `Network file` y `Sumocfg file` en `config.json`.
+El escenario por defecto es un área del centro de Madrid importada a SUMO. Los mapas están en `PRISMAS/escenarios/<nombre>/` (red, rutas, polígonos, tipos, `.sumocfg` y `launch.xml`), compartidos por el plugin y por OMNeT++. Para generar uno nuevo se usa `PRISMAS/herramientas/preparar_mapa.py`; para usarlo se copian en `config.json` las claves de su `config_fragmento.json` y en `omnetpp.ini` las líneas de su `mapa.ini`.
 
 ---
 
