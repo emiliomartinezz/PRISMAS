@@ -1,52 +1,51 @@
 # Escenario `malaga`
 
 ## Red
-- Aristas: 422
-- Limites SUMO: x = [0.00, 868.71], y = [0.00, 1688.48]  (869 x 1688 m)
-- Coches con ruta: 594 (uno cada 5 s, 30% car_ue)
+- Aristas: 2954
+- Limites SUMO: x = [0.00, 2211.49], y = [0.00, 1688.48]  (2211 x 1688 m)
+- Coches con ruta: 800 (uno cada 4.5 s, calculado, 30% car_ue)
 
 ## UAVs
 - Number of UAVs: 3  (Relay Mode: si, total en SUMO: 6)
-- Arista de insercion (`UAV Spawn Edge`): `1051302098`
+- Arista de insercion (`UAV Spawn Edge`): `-529732518#1`
 - Bases (coordenadas SUMO):
-  - base 0: (440.31, 840.31)  -> OMNeT (690, 1098); a 19.8 m del carril de coches mas cercano
-  - base 1: (130.31, 130.31)  -> OMNeT (380, 1808); a 492.3 m del carril de coches mas cercano
-  - base 2: (130.31, 1550.31)  -> OMNeT (380, 388); a 440.6 m del carril de coches mas cercano
-  - base 3: (730.31, 290.31)  -> OMNeT (980, 1648); a 246.7 m del carril de coches mas cercano
-  - base 4: (730.31, 1390.31)  -> OMNeT (980, 548); a 187.1 m del carril de coches mas cercano
-  - base 5: (130.31, 550.31)  -> OMNeT (380, 1388); a 97.4 m del carril de coches mas cercano
-  - base 6: (130.31, 1130.31)  -> OMNeT (380, 808); a 52.0 m del carril de coches mas cercano
-  - base 7: (730.31, 640.31)  -> OMNeT (980, 1298); a 79.6 m del carril de coches mas cercano
-  - base 8: (730.31, 1030.31)  -> OMNeT (980, 908); a 20.6 m del carril de coches mas cercano
-  - base 9: (400.31, 350.31)  -> OMNeT (650, 1588); a 144.5 m del carril de coches mas cercano
+  - base 0: (1113.27, 873.27)  -> OMNeT (1363, 1065); a 15.5 m del carril de coches mas cercano
+  - base 1: (253.27, 253.27)  -> OMNeT (503, 1685); a 56.5 m del carril de coches mas cercano
+  - base 2: (1953.27, 253.27)  -> OMNeT (2203, 1685); a 318.9 m del carril de coches mas cercano
+  - base 3: (253.27, 1433.27)  -> OMNeT (503, 505); a 102.0 m del carril de coches mas cercano
+  - base 4: (1953.27, 1433.27)  -> OMNeT (2203, 505); a 68.5 m del carril de coches mas cercano
+  - base 5: (913.27, 253.27)  -> OMNeT (1163, 1685); a 57.1 m del carril de coches mas cercano
+  - base 6: (483.27, 853.27)  -> OMNeT (733, 1085); a 16.9 m del carril de coches mas cercano
+  - base 7: (1733.27, 843.27)  -> OMNeT (1983, 1095); a 17.2 m del carril de coches mas cercano
+  - base 8: (863.27, 1433.27)  -> OMNeT (1113, 505); a 200.6 m del carril de coches mas cercano
+  - base 9: (1413.27, 1333.27)  -> OMNeT (1663, 605); a 15.3 m del carril de coches mas cercano
 
 ## config.json (copiar a mano estas claves, ver `config_fragmento.json`)
 - "Network file": "../escenarios/malaga/malaga.net.xml"
 - "Sumocfg file": "../escenarios/malaga/malaga.sumocfg"
 - "xmin": 0.0
-- "xmax": 868.71
+- "xmax": 2211.49
 - "ymin": 0.0
 - "ymax": 1688.48
-- "UAV Spawn Edge": "1051302098"
+- "UAV Spawn Edge": "-529732518#1"
 - "uav_data": solo cambia el primer punto (la base) de cada UAV, ver arriba
 
 ## OMNeT++ (`mapa.ini`)
-- playgroundSizeX/Y = 1370 m / 2190 m (red + 2 x margen 250)
-- Espera de gNodeB: initialX = 1570 m
+- playgroundSizeX/Y = 2720 m / 2190 m (red + 2 x margen 250)
+- Espera de gNodeB: initialX = 2920 m
 - numGnb = 6
-- Centro del mapa en coordenadas OMNeT++: (684, 1094)
+- Centro del mapa en coordenadas OMNeT++: (1356, 1094)
 
 ## Gemelo digital
-- El mapa ocupa x = [250, 1119], y = [250, 1938] en coordenadas OMNeT++.
-- `AREA_SIZE_X/Y` de los `digital_twin_*.py`: 1370 / 2190 para cubrirlo entero (ahora estan puestos al tamano de Madrid sin margen: 1410 / 1212).
+- El mapa ocupa x = [250, 2461], y = [250, 1938] en coordenadas OMNeT++.
+- `AREA_SIZE_X/Y` de los `digital_twin_*.py`: 2720 / 2190 para cubrirlo entero (ahora estan puestos al tamano de Madrid sin margen: 1410 / 1212).
 
 ## Validacion en SUMO
-- Plugin sin cambios: NO funciona: edges[20] = '-191988976#3' -> Vehicle 'uav_legacy' is not allowed to depart on any lane of edge '-191988976#3'.
-- coches_insertados: 362 (Loaded: 594)
-- coches_en_red_al_final: 253
-- coches_parados_>300s_al_final: 244
-- maximo_parados_>300s: 242
-- pendientes_de_insertar: 228
+- Plugin sin cambios: funciona: edges[20] = '-1185725461' admite el UAV (por casualidad: depende del orden de la red)
+- coches_insertados: 798 (Loaded: 800)
+- coches_en_red_al_final: 89
+- coches_parados_>300s_al_final: 0
+- maximo_parados_>300s: 3
+- pendientes_de_insertar: 2
 - colisiones_entre_coches: 0
-- AVISO: 244 coches llevan mas de 300 s parados al final: hay un atasco que con time-to-teleport=-1 no se deshace. Prueba con mas --periodo (menos coches) o con --teleport 300
-- AVISO: Muchos coches no consiguen entrar en la red: demasiada demanda
+- Todo correcto

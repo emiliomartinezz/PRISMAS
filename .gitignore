@@ -80,3 +80,13 @@ DT/coverage_plots
 sumo-launch-multi/**/*.out.xml
 sumo-launch-multi/**/tripinfo*.xml
 sumo-launch-multi/**/output*/
+
+
+# ---------- conf-adapter ----------
+logs/
+omnetpp/launch/omnetpp_ccc.ini
+*.antes_ccc
+
+# Copias de seguridad
+*.bak
+*.bak2

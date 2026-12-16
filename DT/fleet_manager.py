@@ -70,6 +70,7 @@ Uso desde cualquier variante del gemelo:
 """
 
 import math
+import os
 from collections import defaultdict
 
 
@@ -80,7 +81,8 @@ FLEET_INTERVAL = 2.0           # s de simulacion entre decisiones de flota
 
 # Puestos: igual que "Number of UAVs" en config.json del plugin. Si hay
 # parejas de relevo ("Relay Mode") se deduce solo del numero de gNodeBs.
-FLEET_SLOTS = 3
+# conf-adapter lo fija al lanzar con la variable PRISMAS_FLEET_SLOTS.
+FLEET_SLOTS = int(os.environ.get("PRISMAS_FLEET_SLOTS", 3))
 
 # UEs que llevan mas de este tiempo sin reportar (el coche ha salido de SUMO)
 # no cuentan como demanda. No se borran del grafo: solo se ignoran aqui.

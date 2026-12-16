@@ -140,30 +140,102 @@ OVERPASS_MIRRORS = [
 OSM_API = "https://api.openstreetmap.org/api/0.6/map?bbox={}"
 
 
+def _osm_api_get(bbox):
+    """Pide un recuadro a la API. Devuelve (codigo, datos)."""
+    import urllib.error
+    import urllib.request
+    w, so, e, n = bbox
+    url = OSM_API.format(f"{w:.7f},{so:.7f},{e:.7f},{n:.7f}")
+    req = urllib.request.Request(url, headers={"User-Agent": "PRISMAS-preparar_mapa/1.0 (SUMO)"})
+    for intento in range(3):
+        try:
+            with urllib.request.urlopen(req, timeout=180) as resp:
+                return 200, resp.read()
+        except urllib.error.HTTPError as exc:
+            if exc.code in (429, 509) and intento < 2:   # limite de uso: esperar y repetir
+                time.sleep(10 * (intento + 1))
+                continue
+            return exc.code, None
+        except Exception as exc:
+            if intento < 2:
+                time.sleep(5)
+                continue
+            print(f"[Mapa]   fallo: {exc}", flush=True)
+            return None, None
+    return None, None
+
+
+def _fetch_tiles(bbox, depth=0, max_depth=6):
+    """Descarga el recuadro; si la API dice que es demasiado grande (400: mas
+    de 50 000 nodos o mas de 0,25 grados cuadrados), lo parte en 4 y
+    descarga cada trozo."""
+    code, data = _osm_api_get(bbox)
+    if code == 200 and data and b"<osm" in data[:500]:
+        return [data]
+    if code == 400 and depth < max_depth:
+        w, so, e, n = bbox
+        mx, my = (w + e) / 2, (so + n) / 2
+        if depth == 0:
+            print("[Mapa]   zona demasiado grande para una sola peticion: la descargo por trozos",
+                  flush=True)
+        out = []
+        for i, sub in enumerate([(w, so, mx, my), (mx, so, e, my), (w, my, mx, n), (mx, my, e, n)]):
+            got = _fetch_tiles(sub, depth + 1, max_depth)
+            if got is None:
+                return None
+            out += got
+            if depth == 0:
+                print(f"[Mapa]   trozo {i + 1}/4 descargado", flush=True)
+        return out
+    print(f"[Mapa]   {code}", flush=True)
+    return None
+
+
+def _merge_osm(chunks):
+    """Une varios ficheros OSM en uno sin duplicados. La API devuelve las vias
+    que cruzan el borde de un trozo enteras, asi que la union queda completa."""
+    import xml.etree.ElementTree as ET2
+    elems = {"node": {}, "way": {}, "relation": {}}
+    b = [180.0, 90.0, -180.0, -90.0]
+    for data in chunks:
+        root = ET2.fromstring(data)
+        for el in root:
+            if el.tag == "bounds":
+                b = [min(b[0], float(el.get("minlon"))), min(b[1], float(el.get("minlat"))),
+                     max(b[2], float(el.get("maxlon"))), max(b[3], float(el.get("maxlat")))]
+            elif el.tag in elems:
+                elems[el.tag].setdefault(el.get("id"), el)
+    parts = [b'<?xml version="1.0" encoding="UTF-8"?>\n<osm version="0.6" generator="preparar_mapa">\n',
+             f'  <bounds minlat="{b[1]}" minlon="{b[0]}" maxlat="{b[3]}" maxlon="{b[2]}"/>\n'.encode()]
+    for tag in ("node", "way", "relation"):
+        for _, el in sorted(elems[tag].items(), key=lambda kv: int(kv[0])):
+            el.tail = "\n"
+            parts.append(b"  " + ET2.tostring(el, encoding="utf-8"))
+    parts.append(b"</osm>\n")
+    n = {k: len(v) for k, v in elems.items()}
+    return b"".join(parts), n
+
+
 def download_osm_api(bbox, outfile):
     """Descarga el recuadro de la API principal de OpenStreetMap (lo mismo que
     el boton Exportar de openstreetmap.org). No usa Overpass, asi que no le
-    afectan sus limites por IP. Admite hasta 50 000 nodos: de sobra para una
-    zona de 1-2 km; si es mas grande devuelve 400 y se pasa a Overpass."""
+    afectan sus limites por IP. Si la zona es grande, la descarga por trozos
+    y los une."""
     import gzip
-    import urllib.error
-    import urllib.request
-    url = OSM_API.format(bbox)
     print("[Mapa] Descargando de api.openstreetmap.org ...", flush=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "PRISMAS-preparar_mapa/1.0 (SUMO)"})
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
-            data = resp.read()
-    except urllib.error.HTTPError as exc:
-        print(f"[Mapa]   {exc.code} {exc.reason}"
-              + (" (zona demasiado grande para la API)" if exc.code == 400 else ""), flush=True)
+        box = tuple(float(v) for v in bbox.split(","))
+    except ValueError:
+        print(f"[Mapa]   recuadro no valido: {bbox}", flush=True)
         return False
-    except Exception as exc:
-        print(f"[Mapa]   fallo: {exc}", flush=True)
+    chunks = _fetch_tiles(box)
+    if not chunks:
         return False
-    if b"<osm" not in data[:500]:
-        print("[Mapa]   la respuesta no es un fichero OSM", flush=True)
-        return False
+    if len(chunks) == 1:
+        data = chunks[0]
+    else:
+        data, n = _merge_osm(chunks)
+        print(f"[Mapa]   {len(chunks)} trozos unidos: {n['node']} nodos, {n['way']} vias", flush=True)
     with open(outfile, "wb") as f:
         f.write(gzip.compress(data) if outfile.endswith(".gz") else data)
     print(f"[Mapa]   descargado de api.openstreetmap.org ({len(data) // 1024} KB)", flush=True)
@@ -865,6 +937,12 @@ def activate(scen_dir, launch_dir, plugin_dir):
           "configuraciones IAB (ver informe.md del escenario)")
 
 
+# Demanda de trafico por defecto: coches por hora y km de carril de la red de
+# coches conexa. Calibrado con Malaga (2,8 km de carril: sin atascos a partir
+# de un coche cada ~11 s) y Torredonjimeno (8,8 km: sin atascos con uno cada 5 s)
+CARS_PER_LANE_KM_H = 100.0
+
+
 # Raiz del repositorio PRISMAS: el script vive en PRISMAS/herramientas/, asi
 # que las carpetas por defecto no dependen de desde donde se lance
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -896,8 +974,10 @@ def main():
     ap.add_argument("--margen-bases", type=float, default=40.0,
                     help="distancia minima de una base al borde del mapa (m)")
     ap.add_argument("--fin", type=int, default=3600, help="fin de la simulacion SUMO (s)")
-    ap.add_argument("--periodo", type=float, default=5.0,
-                    help="un coche nuevo cada PERIODO segundos (Madrid ~5)")
+    ap.add_argument("--periodo", type=float, default=None,
+                    help="un coche nuevo cada PERIODO segundos. Por defecto se calcula segun "
+                         "las calles para coches (~100 coches/h por km de carril) y, si la "
+                         "validacion encuentra atascos, se generan menos coches automaticamente")
     ap.add_argument("--prop-ue", type=float, default=0.3, help="proporcion de coches car_ue")
     ap.add_argument("--teleport", type=int, default=-1,
                     help="time-to-teleport de SUMO (-1 como en Madrid = nunca)")
@@ -988,8 +1068,18 @@ def main():
     # 2) Tipos y trafico
     write_vtypes(p(".vtypes.xml"), args.prop_ue)
     min_dist = min(300.0, 0.3 * math.hypot(W, H))
+    auto_period = args.periodo is None
+    if auto_period:
+        # Demanda proporcional a la red de coches util: con 5 s fijos, mapas con
+        # pocas calles (centros peatonales) se atascan para siempre
+        comp, _ = largest_scc(net, "passenger")
+        lane_km = sum(e.getLength() * e.getLaneNumber() for e in comp) / 1000.0
+        period = round(max(2.0, min(30.0, 3600.0 / (CARS_PER_LANE_KM_H * max(lane_km, 0.1)))), 1)
+        print(f"[Mapa] Calles para coches: {lane_km:.1f} km de carril -> un coche cada {period:g} s")
+    else:
+        period = args.periodo
     build_routes(net_file, net, p(".vtypes.xml"), p(".trips.xml"), p(".rou.xml"),
-                 args.fin, args.periodo, args.semilla, min_dist)
+                 args.fin, period, args.semilla, min_dist)
     n_cars = count_vehicles(p(".rou.xml"))
     print(f"[Mapa] {n_cars} coches con ruta valida")
     write_sumocfg(p(".sumocfg"), name, args.fin, True, args.teleport)
@@ -1068,19 +1158,31 @@ def main():
     val = None
     if not args.sin_validar:
         t_val = args.tiempo_validacion or args.fin
-        print(f"[Mapa] Validando en SUMO ({t_val} s con trafico, {total_uavs} UAVs)...")
-        val = validate(p(".sumocfg"), bases, total_uavs, spawn_edge, t_val, True)
-        stats = count_departed(p(".sumocfg"), t_val)
-        if val.get("trafico") is not None:
-            val["trafico"]["coches_insertados"] = stats.get("Inserted", "?")
+        for intento in range(4):
+            print(f"[Mapa] Validando en SUMO ({t_val} s con trafico, {total_uavs} UAVs)...")
+            val = validate(p(".sumocfg"), bases, total_uavs, spawn_edge, t_val, True)
+            stats = count_departed(p(".sumocfg"), t_val)
+            if val.get("trafico") is not None:
+                val["trafico"]["coches_insertados"] = stats.get("Inserted", "?")
+            tr = val.get("trafico") or {}
+            atasco = (tr.get("coches_parados_>300s_al_final", 0) > 0
+                      or tr.get("pendientes_de_insertar", 0) > 20)
+            if not (auto_period and atasco) or intento == 3:
+                break
+            period = round(period * 1.5, 1)
+            print(f"[Mapa] Hay atascos: genero menos coches (uno cada {period:g} s) y vuelvo a validar")
+            build_routes(net_file, net, p(".vtypes.xml"), p(".trips.xml"), p(".rou.xml"),
+                         args.fin, period, args.semilla, min_dist)
+            n_cars = count_vehicles(p(".rou.xml"))
         v2 = validate(p("_sin_coches.sumocfg"), bases, total_uavs, spawn_edge, 5, False)
         val["errores"] += [e + " (sin coches)" for e in v2["errores"]]
 
     # 6) Informe
+    calc_txt = ", calculado" if auto_period else ""
     lines = [f"# Escenario `{name}`", "",
              "## Red", f"- Aristas: {n_edges}",
              f"- Limites SUMO: x = [{xmin:.2f}, {xmax:.2f}], y = [{ymin:.2f}, {ymax:.2f}]  ({W:.0f} x {H:.0f} m)",
-             f"- Coches con ruta: {n_cars} (uno cada {args.periodo:g} s, {args.prop_ue:.0%} car_ue)", "",
+             f"- Coches con ruta: {n_cars} (uno cada {period:g} s{calc_txt}, {args.prop_ue:.0%} car_ue)", "",
              "## UAVs",
              f"- Number of UAVs: {n_uavs}  (Relay Mode: {'si' if relay else 'no'}, total en SUMO: {total_uavs})",
              f"- Arista de insercion (`UAV Spawn Edge`): `{spawn_edge}`"

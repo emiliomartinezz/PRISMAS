@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<!-- Escenario 'getafe' generado por preparar_mapa.py. Las rutas son
+     relativas a omnetpp/launch (donde esta omnetpp.ini) -->
+<launch>
+    <copy file="../../escenarios/getafe/getafe.net.xml" name="getafe.net.xml" />
+    <copy file="../../escenarios/getafe/getafe.rou.xml" name="getafe.rou.xml" />
+    <copy file="../../escenarios/getafe/getafe.poly.xml" name="getafe.poly.xml" />
+    <copy file="../../escenarios/getafe/getafe.vtypes.xml" name="getafe.vtypes.xml" />
+    <copy file="../../escenarios/getafe/getafe.sumocfg" name="getafe.sumocfg" type="config" />
+</launch>

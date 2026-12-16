@@ -618,8 +618,10 @@ class UAVSimulation:
     
             step = 0
             if self.dt_mode:
-                self.dt_link = DTLink(self.dt_host, self.dt_port, self.veins_margin)
+                self.dt_link = DTLink(self.dt_host, self.dt_port, self.veins_margin,
+                                      prefix=os.environ.get('PRISMAS_MQTT_PREFIX', 'prismas'))
                 self.dt_link.set_net_boundary(traci.simulation.getNetBoundary())
+                self.dt_link.set_scenario(self.network_file)
                 self.dt_link.connect()
             dt_targets = {}
 

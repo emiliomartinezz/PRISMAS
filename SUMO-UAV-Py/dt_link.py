@@ -52,6 +52,9 @@ class DTLink:
         self.port = int(port)
         self.margin = float(margin)
         self.topic_moves = f"{prefix}/dt/moves"
+        # Mapa de la simulacion (retenido), para que el CCC muestre el escenario activo
+        self.topic_scenario = f"{prefix}/dt/scenario"
+        self.scenario = None
         self.client_id = f"{prefix}-plugin-{os.getpid()}"
 
         self.client = None
@@ -80,6 +83,37 @@ class DTLink:
         self.net_ymax = float(ymax)
         print(f"[DTLink] Limites de la red: xmin={self.net_xmin:.2f} ymax={self.net_ymax:.2f}"
               f" (margin={self.margin})")
+
+    def set_scenario(self, network_file):
+        """Lee la linea <location> del .net.xml activo. Se publica (retenida) en
+        <prefix>/dt/scenario al conectar, para que el CCC sepa en que mapa estamos."""
+        # Si algo falla solo se avisa: la simulacion sigue sin publicar el mapa
+        import re
+        try:
+            with open(network_file, encoding="utf-8") as f:
+                for line in f:
+                    if "<location" in line:
+                        attrs = dict(re.findall(r'(\w+)="([^"]*)"', line))
+                        break
+                else:
+                    print(f"[DTLink] AVISO: {network_file} no tiene <location>; no se publica el mapa")
+                    return
+            name = os.path.basename(network_file)
+            for ext in (".net.xml", ".xml"):
+                if name.endswith(ext):
+                    name = name[:-len(ext)]
+                    break
+            self.scenario = {
+                "name": name,
+                "netOffset": attrs["netOffset"],
+                "convBoundary": attrs["convBoundary"],
+                "projParameter": attrs.get("projParameter", ""),
+                "margin": self.margin,
+            }
+        except (OSError, KeyError) as exc:
+            print(f"[DTLink] AVISO: no se puede leer el mapa de {network_file} ({exc}); "
+                  f"no se publica")
+            self.scenario = None
 
     def connect(self):
         """Conexion en segundo plano. Si el broker no esta, paho reintenta solo
@@ -111,6 +145,9 @@ class DTLink:
             print(f"[DTLink] El broker rechazo la conexion: {reason_code}")
             return
         client.subscribe(self.topic_moves, qos=1)
+        if self.scenario:
+            client.publish(self.topic_scenario, json.dumps(self.scenario), qos=1, retain=True)
+            print(f"[DTLink] Mapa '{self.scenario['name']}' publicado en '{self.topic_scenario}'")
         self._connected.set()
         print(f"[DTLink] Conectado al broker. Esperando ordenes en '{self.topic_moves}'")
 
