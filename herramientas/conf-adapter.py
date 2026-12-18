@@ -10,6 +10,8 @@ Topicos (bajo PRISMAS_MQTT_PREFIX, por defecto "prismas"):
   dt/algorithm       CCC -> aqui   retenido, texto ("centroide simple"...)
   simu/conf          CCC -> aqui   JSON con mapa y parametros: arranca la simulacion
   simu/control       CCC -> aqui   {"action": "stop", "command_id": ...}
+                                   {"action": "generate_map", "map": nombre,
+                                    "bbox": [oeste, sur, este, norte], "command_id": ...}
   simu/status        aqui -> CCC   retenido, tambien Last Will
   simu/capabilities  aqui -> CCC   retenido: algoritmos, mapas y parametros
 
@@ -27,6 +29,9 @@ QUE FICHEROS TOCA
   omnetpp/launch/omnetpp_ccc.ini se genera en cada lanzamiento: es una copia de
   omnetpp.ini con el numero de UAVs y el broker ajustados. Es la que usa OMNeT++.
   Los logs de cada lanzamiento quedan en logs/conf-adapter/<fecha>/.
+  "generate_map" crea escenarios/<nombre>/ con preparar_mapa.py --bbox. Mientras
+  se genera, la carpeta lleva el fichero .generando y no sale en la lista de
+  mapas; si falla o se cancela, se borra.
 """
 
 import argparse
@@ -34,6 +39,7 @@ import fcntl
 import glob
 import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -110,6 +116,23 @@ OMNET_RESULTADOS = "results/ccc"
 
 PUERTO_OMNET = 9999      # sumo-launchd-multi: OMNeT++
 PUERTO_PLUGIN = 9998     # sumo-launchd-multi: plugin
+
+# Generar mapa desde el CCC (preparar_mapa.py --bbox)
+MAX_KM2 = 4                    # area maxima del recuadro
+TIEMPO_VALIDACION_MAPA = 600   # s simulados de trafico al validar el mapa nuevo
+ESPERA_GENERAR = 1800          # s reales como mucho para generarlo
+MARCA_GENERANDO = ".generando"
+NOMBRE_MAPA = re.compile(r"[A-Za-z0-9_-]{1,64}")
+# Lo que dice preparar_mapa.py -> paso que se ensena en el CCC
+PASOS_MAPA = (
+    (r"Descargando|descargad|trozo", "Descargando OSM"),
+    (r"netconvert|Red:", "Convirtiendo a red SUMO"),
+    (r"polyconvert", "Generando edificios"),
+    (r"trafico|coches con ruta|Calles para coches", "Generando trafico"),
+    (r"Bases|Arista de insercion", "Colocando las bases de los UAVs"),
+    (r"[Vv]alidando|atascos", "Validando en SUMO"),
+    (r"Escenario generado", "Terminando"),
+)
 
 # Esperas maximas al arrancar (s reales)
 ESPERA_LAUNCHD = 15
@@ -274,7 +297,9 @@ def mapas():
     if not os.path.isdir(ESCENARIOS):
         return []
     return sorted(d for d in os.listdir(ESCENARIOS)
-                  if all(os.path.isfile(os.path.join(ESCENARIOS, d, f)) for f in necesarios))
+                  if not d.startswith(".")
+                  and not os.path.exists(os.path.join(ESCENARIOS, d, MARCA_GENERANDO))
+                  and all(os.path.isfile(os.path.join(ESCENARIOS, d, f)) for f in necesarios))
 
 
 def capacidades():
@@ -284,7 +309,29 @@ def capacidades():
     params["num_uavs"]["max"] = min(params["num_uavs"]["max"], n)
     params["num_uavs"]["default"] = min(params["num_uavs"]["default"], n)
     return {"scenarios": ["simulated"], "algorithms": list(ALGORITMOS),
-            "maps": mapas(), "params": params}
+            "maps": mapas(), "map_generation": {"max_km2": MAX_KM2}, "params": params}
+
+
+def validar_generacion(datos):
+    """Comprueba una orden generate_map. Devuelve (nombre, bbox)."""
+    nombre = datos.get("map")
+    if not isinstance(nombre, str) or not NOMBRE_MAPA.fullmatch(nombre):
+        raise ErrorSimulacion(f"Nombre de mapa no valido: {nombre!r} "
+                              f"(solo letras, numeros, _ y -)")
+    if os.path.exists(os.path.join(ESCENARIOS, nombre)):
+        raise ErrorSimulacion(f"Ya existe un mapa llamado {nombre}")
+    bbox = datos.get("bbox")
+    if (not isinstance(bbox, list) or len(bbox) != 4
+            or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in bbox)):
+        raise ErrorSimulacion("bbox tiene que ser [oeste, sur, este, norte] en grados")
+    oeste, sur, este, norte = (float(v) for v in bbox)
+    if not (-180 <= oeste < este <= 180 and -85 <= sur < norte <= 85):
+        raise ErrorSimulacion(f"bbox no valido: {bbox} (oeste < este, sur < norte)")
+    ancho = (este - oeste) * 111.32 * math.cos(math.radians((sur + norte) / 2))
+    alto = (norte - sur) * 110.57
+    if ancho * alto > MAX_KM2:
+        raise ErrorSimulacion(f"La zona mide {ancho * alto:.1f} km2; el maximo es {MAX_KM2} km2")
+    return nombre, [oeste, sur, este, norte]
 
 
 def _valor_valido(nombre, valor, spec):
@@ -542,7 +589,8 @@ class ConfAdapter:
         self.hay_telemetria = threading.Event()
         self.cerrojo = threading.Lock()
         self.estado = {"simulator": "online", "sim": "stopped", "conf": None, "algorithm": None,
-                       "since": None, "error": None, "command_id": None}
+                       "since": None, "error": None, "command_id": None,
+                       "map": None, "detail": None}
         self.caps = capacidades()
         self.procesos = {}
         self.originales = FicherosOriginales()
@@ -598,6 +646,8 @@ class ConfAdapter:
             self.ordenes.put(("conf", datos, datos.get("algorithm", self.algoritmo)))
         elif datos.get("action") == "stop":
             self.ordenes.put(("stop", datos, None))
+        elif datos.get("action") == "generate_map":
+            self.ordenes.put(("generar", datos, None))
         else:
             log(f"Accion desconocida: {datos.get('action')!r}")
 
@@ -640,10 +690,14 @@ class ConfAdapter:
             if tipo == "stop":
                 self.publicar(command_id=datos.get("command_id"))
                 raise Parar
-            log("Ya hay una simulacion en marcha: ignoro la nueva configuracion")
+            if tipo == "generar":
+                log("Hay una simulacion en marcha: ignoro la orden de generar mapa")
+            else:
+                log("Ya hay una simulacion en marcha: ignoro la nueva configuracion")
 
     def bucle(self):
         self.originales.restaurar()      # por si el adaptador murio a medias
+        self._borrar_mapas_a_medias()
         self.cliente.connect_async(self.host, self.puerto, keepalive=30)
         self.cliente.loop_start()
         ultima_revision = time.monotonic()
@@ -660,6 +714,8 @@ class ConfAdapter:
             if tipo == "stop":
                 self.publicar(sim="stopped", conf=None, algorithm=None, since=None, error=None,
                               command_id=datos.get("command_id"))
+            elif tipo == "generar":
+                self._generar_mapa(datos)
             else:
                 self._revisar_capacidades()
                 self._lanzamiento(datos, algoritmo)
@@ -675,6 +731,115 @@ class ConfAdapter:
             if self.cliente.is_connected():
                 self._publicar_capacidades()
             log(f"Capacidades actualizadas. Mapas: {', '.join(caps['maps'])}")
+
+    # ---------------------------------------------------------- generar mapa
+
+    def _borrar_mapas_a_medias(self):
+        """Mapas que se estaban generando cuando se cerro el adaptador."""
+        if not os.path.isdir(ESCENARIOS):
+            return
+        for d in os.listdir(ESCENARIOS):
+            if os.path.exists(os.path.join(ESCENARIOS, d, MARCA_GENERANDO)):
+                shutil.rmtree(os.path.join(ESCENARIOS, d), ignore_errors=True)
+                log(f"Borrado el mapa {d}, que se quedo a medias")
+
+    def _generar_mapa(self, datos):
+        """Crea escenarios/<map> con preparar_mapa.py. No lanza la simulacion."""
+        cid = datos.get("command_id")
+        try:
+            if not cid:
+                raise ErrorSimulacion("Falta command_id")
+            nombre, bbox = validar_generacion(datos)
+        except ErrorSimulacion as e:
+            self.publicar(sim="error", conf=None, algorithm=None, since=None, error=str(e),
+                          command_id=cid, map=None, detail=None)
+            return
+
+        log(f"Generando el mapa {nombre} en {bbox}")
+        self.publicar(sim="generating_map", conf=None, algorithm=None, since=ahora(), error=None,
+                      command_id=cid, map=nombre, detail="Preparando")
+        carpeta = os.path.join(ESCENARIOS, nombre)
+        os.makedirs(carpeta)
+        open(os.path.join(carpeta, MARCA_GENERANDO), "w").close()
+        entorno = dict(os.environ, PYTHONUNBUFFERED="1")
+        # Bases y arista de insercion para la flota mas grande que se puede
+        # elegir, para que el mapa valga para cualquier configuracion
+        orden = [PYTHON_PLUGIN, PREPARAR_MAPA, "--bbox=" + ",".join(f"{v:.6f}" for v in bbox),
+                 "--nombre", nombre, "--uavs", str(PARAMS["num_uavs"]["max"]), "--relevo",
+                 "--tiempo-validacion", str(TIEMPO_VALIDACION_MAPA)]
+        error, parado, p = None, None, None
+        try:
+            p = Proceso("generar-mapa", orden, REPO, entorno, self._carpeta_log())
+            limite = time.monotonic() + ESPERA_GENERAR
+            paso = None
+            while p.codigo is None:
+                parado = self._atender_generando()
+                if parado is not None:
+                    break
+                if time.monotonic() > limite:
+                    raise ErrorSimulacion(f"Tiempo agotado ({ESPERA_GENERAR} s) generando el mapa")
+                nuevo = self._paso_mapa(p, paso)
+                if nuevo != paso:
+                    paso = nuevo
+                    self.publicar(detail=paso)
+                time.sleep(0.5)
+            if parado is None and p.codigo != 0:
+                raise ErrorSimulacion(f"No se ha podido generar el mapa {nombre}: {p.motivo()}")
+        except ErrorSimulacion as e:
+            error = str(e)
+        except Exception as e:
+            error = f"Error interno del conf-adapter: {type(e).__name__}: {e}"
+        finally:
+            _senales(signal.SIG_IGN)
+            try:
+                if p is not None:
+                    p.terminar([(signal.SIGTERM, 5)])
+                if error or parado is not None or p is None or p.codigo != 0:
+                    shutil.rmtree(carpeta, ignore_errors=True)
+                else:
+                    os.remove(os.path.join(carpeta, MARCA_GENERANDO))
+            finally:
+                _senales(_interrumpir)
+
+        if parado is not None:
+            log(f"Generacion del mapa {nombre} cancelada")
+            self.publicar(sim="stopped", since=None, error=None, command_id=parado,
+                          map=None, detail=None)
+        elif error:
+            self.publicar(sim="error", since=None, error=error, map=None, detail=None)
+        else:
+            log(f"Mapa {nombre} generado")
+            # Primero la lista con el mapa nuevo y luego el estado: el CCC
+            # selecciona el mapa al ver su command_id
+            self._revisar_capacidades()
+            self.publicar(sim="stopped", since=None, error=None, map=None, detail=None)
+
+    def _atender_generando(self):
+        """Ordenes mientras se genera un mapa. Devuelve el command_id del stop."""
+        while True:
+            try:
+                tipo, datos, _ = self.ordenes.get_nowait()
+            except queue.Empty:
+                return None
+            if self._repetida(datos):
+                continue
+            if tipo == "stop":
+                return datos.get("command_id")
+            log("Se esta generando un mapa: ignoro la orden")
+
+    @staticmethod
+    def _paso_mapa(p, anterior):
+        paso = anterior
+        for linea in p.texto_log(20000).splitlines():
+            if not linea.startswith("[Mapa]"):
+                continue
+            for patron, texto in PASOS_MAPA:
+                if re.search(patron, linea):
+                    paso = texto
+            m = re.search(r"validando\.\.\. t = (\d+) s", linea)
+            if m:
+                paso = f"Validando en SUMO (t = {m.group(1)} s de {TIEMPO_VALIDACION_MAPA})"
+        return paso
 
     # ------------------------------------------------------------- lanzamiento
 
@@ -727,8 +892,8 @@ class ConfAdapter:
             except queue.Empty:
                 return
             self._repetida(datos)
-            if tipo == "conf":
-                log("Ignoro una configuracion que ha llegado mientras se cerraba la simulacion")
+            if tipo != "stop":
+                log("Ignoro una orden que ha llegado mientras se cerraba la simulacion")
 
     def _esperar(self, condicion, segundos, que):
         limite = time.monotonic() + segundos
