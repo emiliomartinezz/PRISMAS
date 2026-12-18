@@ -31,6 +31,7 @@ QUE FICHEROS TOCA
 
 import argparse
 import fcntl
+import glob
 import hashlib
 import json
 import os
@@ -46,11 +47,24 @@ import time
 from collections import deque
 from datetime import datetime, timezone
 
-# Python de cada parte: los entornos que ya usan el plugin y el gemelo. Los .venv
-# que hay dentro de PRISMAS son copias de estos y no tienen paho-mqtt.
-PYTHON_PLUGIN = os.path.expanduser("~/SUMO-UAV-Py/.venv/bin/python")    # y preparar_mapa
-PYTHON_GEMELO = os.path.expanduser(
-    "~/Desarrollo-de-gemelo-digital-de-redes-5G-6G/DT/.venv/bin/python")
+# Python de cada parte. Se usa el primer entorno que tenga paho-mqtt:
+#   1) el de dentro de PRISMAS (SUMO-UAV-Py/.venv y DT/.venv)
+#   2) los antiguos, fuera de PRISMAS
+_REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def _python_con_paho(*venvs):
+    venvs = [os.path.expanduser(v) for v in venvs]
+    for v in venvs:
+        if glob.glob(os.path.join(v, "lib", "python3*", "site-packages", "paho")):
+            return os.path.join(v, "bin", "python")
+    return os.path.join(venvs[0], "bin", "python")
+
+
+PYTHON_PLUGIN = _python_con_paho(os.path.join(_REPO, "SUMO-UAV-Py", ".venv"),
+                                 "~/SUMO-UAV-Py/.venv")          # y preparar_mapa
+PYTHON_GEMELO = _python_con_paho(os.path.join(_REPO, "DT", ".venv"),
+                                 "~/Desarrollo-de-gemelo-digital-de-redes-5G-6G/DT/.venv")
 
 try:
     import paho.mqtt.client as mqtt
