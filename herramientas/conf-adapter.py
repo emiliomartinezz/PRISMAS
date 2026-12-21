@@ -12,6 +12,8 @@ Topicos (bajo PRISMAS_MQTT_PREFIX, por defecto "prismas"):
   simu/control       CCC -> aqui   {"action": "stop", "command_id": ...}
                                    {"action": "generate_map", "map": nombre,
                                     "bbox": [oeste, sur, este, norte], "command_id": ...}
+                                   {"action": "rename_map", "map": ..., "new_name": ..., ...}
+                                   {"action": "delete_map", "map": ..., "command_id": ...}
   simu/status        aqui -> CCC   retenido, tambien Last Will
   simu/capabilities  aqui -> CCC   retenido: algoritmos, mapas y parametros
 
@@ -32,6 +34,8 @@ QUE FICHEROS TOCA
   "generate_map" crea escenarios/<nombre>/ con preparar_mapa.py --bbox. Mientras
   se genera, la carpeta lleva el fichero .generando y no sale en la lista de
   mapas; si falla o se cancela, se borra.
+  "rename_map" y "delete_map" solo tocan mapas que no esten en git (los
+  generados desde el CCC): los del repositorio salen en "protected".
 """
 
 import argparse
@@ -118,7 +122,7 @@ PUERTO_OMNET = 9999      # sumo-launchd-multi: OMNeT++
 PUERTO_PLUGIN = 9998     # sumo-launchd-multi: plugin
 
 # Generar mapa desde el CCC (preparar_mapa.py --bbox)
-MAX_KM2 = 4                    # area maxima del recuadro
+MAX_KM2 = 4                    # area maxima del recuadro (None: sin limite)
 TIEMPO_VALIDACION_MAPA = 600   # s simulados de trafico al validar el mapa nuevo
 ESPERA_GENERAR = 1800          # s reales como mucho para generarlo
 MARCA_GENERANDO = ".generando"
@@ -309,17 +313,79 @@ def capacidades():
     params["num_uavs"]["max"] = min(params["num_uavs"]["max"], n)
     params["num_uavs"]["default"] = min(params["num_uavs"]["default"], n)
     return {"scenarios": ["simulated"], "algorithms": list(ALGORITMOS),
-            "maps": mapas(), "map_generation": {"max_km2": MAX_KM2}, "params": params}
+            "maps": mapas(),
+            "map_generation": {"max_km2": MAX_KM2} if MAX_KM2 else {},
+            "map_management": {"actions": ["delete", "rename"], "protected": mapas_protegidos()},
+            "params": params}
 
 
-def validar_generacion(datos):
-    """Comprueba una orden generate_map. Devuelve (nombre, bbox)."""
-    nombre = datos.get("map")
+def mapas_protegidos():
+    """Mapas que estan en git: no se borran ni se renombran desde el CCC."""
+    try:
+        p = subprocess.run(["git", "-C", REPO, "ls-files", "-z", "escenarios"],
+                           capture_output=True, text=True, timeout=10)
+        if p.returncode == 0:
+            en_git = {f.split("/")[1] for f in p.stdout.split("\0") if f.count("/") >= 2}
+            return sorted(en_git & set(mapas()))
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return [m for m in ("madrid",) if m in mapas()]
+
+
+def mapa_activo():
+    """Mapa al que apunta ahora config.json (el que se usa lanzando a mano)."""
+    try:
+        red = json.loads(leer(CONFIG_JSON)).get("Network file", "")
+    except (OSError, ValueError):
+        return None
+    partes = red.replace("\\", "/").split("/")
+    return partes[-2] if len(partes) >= 2 and "escenarios" in partes else None
+
+
+def comprobar_nombre_nuevo(nombre):
     if not isinstance(nombre, str) or not NOMBRE_MAPA.fullmatch(nombre):
         raise ErrorSimulacion(f"Nombre de mapa no valido: {nombre!r} "
                               f"(solo letras, numeros, _ y -)")
     if os.path.exists(os.path.join(ESCENARIOS, nombre)):
         raise ErrorSimulacion(f"Ya existe un mapa llamado {nombre}")
+
+
+def copiar_renombrado(viejo, nuevo, destino):
+    """Copia escenarios/<viejo> en destino cambiando el nombre en los ficheros
+    (<viejo>.net.xml...) y en las rutas de dentro (sumocfg, launch, mapa.ini...)."""
+    shutil.copytree(os.path.join(ESCENARIOS, viejo), destino)
+    # El nombre suelto, no dentro de otra palabra ni como extension (.net)
+    nombre = re.compile(r"(?<![A-Za-z0-9_.-])" + re.escape(viejo) + r"(?=\.|_sin_coches)")
+    for f in sorted(os.listdir(destino)):
+        ruta = os.path.join(destino, f)
+        if f.endswith((".sumocfg", ".ini", ".md")) or f in ("config_fragmento.json",) \
+                or (f.startswith("launch") and f.endswith(".xml")):
+            texto = leer(ruta)
+            texto = texto.replace(f"escenarios/{viejo}/", f"escenarios/{nuevo}/")
+            texto = nombre.sub(nuevo, texto)
+            texto = re.sub(r"(['`])" + re.escape(viejo) + r"\1", rf"\g<1>{nuevo}\1", texto)
+            escribir(ruta, texto)
+        if nombre.match(f):
+            os.rename(ruta, os.path.join(destino, nombre.sub(nuevo, f, count=1)))
+
+
+def activar_mapa(mapa):
+    """preparar_mapa.py --activar-existente: deja config.json y omnetpp.ini en ese mapa."""
+    try:
+        p = subprocess.run([PYTHON_PLUGIN, PREPARAR_MAPA, "--activar-existente", mapa], cwd=REPO,
+                           capture_output=True, text=True, timeout=300)
+    except (OSError, subprocess.SubprocessError) as e:
+        raise ErrorSimulacion(f"No se ha podido activar el mapa {mapa}: {e}")
+    if p.returncode != 0:
+        lineas = [l.strip() for l in (p.stdout + p.stderr).splitlines() if l.strip()]
+        motivo = next((l for l in reversed(lineas) if "ERROR" in l), lineas[-1] if lineas else "")
+        raise ErrorSimulacion(f"No se ha podido activar el mapa {mapa}: {motivo[-300:]}")
+
+
+def validar_generacion(datos):
+    """Comprueba una orden generate_map. Devuelve (nombre, bbox)."""
+    nombre = datos.get("map")
+    comprobar_nombre_nuevo(nombre)
     bbox = datos.get("bbox")
     if (not isinstance(bbox, list) or len(bbox) != 4
             or not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in bbox)):
@@ -329,7 +395,7 @@ def validar_generacion(datos):
         raise ErrorSimulacion(f"bbox no valido: {bbox} (oeste < este, sur < norte)")
     ancho = (este - oeste) * 111.32 * math.cos(math.radians((sur + norte) / 2))
     alto = (norte - sur) * 110.57
-    if ancho * alto > MAX_KM2:
+    if MAX_KM2 and ancho * alto > MAX_KM2:
         raise ErrorSimulacion(f"La zona mide {ancho * alto:.1f} km2; el maximo es {MAX_KM2} km2")
     return nombre, [oeste, sur, este, norte]
 
@@ -648,6 +714,10 @@ class ConfAdapter:
             self.ordenes.put(("stop", datos, None))
         elif datos.get("action") == "generate_map":
             self.ordenes.put(("generar", datos, None))
+        elif datos.get("action") == "rename_map":
+            self.ordenes.put(("renombrar", datos, None))
+        elif datos.get("action") == "delete_map":
+            self.ordenes.put(("borrar", datos, None))
         else:
             log(f"Accion desconocida: {datos.get('action')!r}")
 
@@ -690,10 +760,7 @@ class ConfAdapter:
             if tipo == "stop":
                 self.publicar(command_id=datos.get("command_id"))
                 raise Parar
-            if tipo == "generar":
-                log("Hay una simulacion en marcha: ignoro la orden de generar mapa")
-            else:
-                log("Ya hay una simulacion en marcha: ignoro la nueva configuracion")
+            log(f"Hay una simulacion en marcha: ignoro la orden ({tipo})")
 
     def bucle(self):
         self.originales.restaurar()      # por si el adaptador murio a medias
@@ -716,6 +783,8 @@ class ConfAdapter:
                               command_id=datos.get("command_id"))
             elif tipo == "generar":
                 self._generar_mapa(datos)
+            elif tipo in ("renombrar", "borrar"):
+                self._gestionar_mapa(tipo, datos)
             else:
                 self._revisar_capacidades()
                 self._lanzamiento(datos, algoritmo)
@@ -739,7 +808,8 @@ class ConfAdapter:
         if not os.path.isdir(ESCENARIOS):
             return
         for d in os.listdir(ESCENARIOS):
-            if os.path.exists(os.path.join(ESCENARIOS, d, MARCA_GENERANDO)):
+            if (os.path.exists(os.path.join(ESCENARIOS, d, MARCA_GENERANDO))
+                    or d.startswith((".renombrando_", ".borrando_"))):
                 shutil.rmtree(os.path.join(ESCENARIOS, d), ignore_errors=True)
                 log(f"Borrado el mapa {d}, que se quedo a medias")
 
@@ -813,6 +883,66 @@ class ConfAdapter:
             # selecciona el mapa al ver su command_id
             self._revisar_capacidades()
             self.publicar(sim="stopped", since=None, error=None, map=None, detail=None)
+
+    def _gestionar_mapa(self, tipo, datos):
+        """rename_map y delete_map. Si falla, el mapa queda como estaba."""
+        cid = datos.get("command_id")
+        viejo, nuevo = datos.get("map"), datos.get("new_name")
+        try:
+            if not cid:
+                raise ErrorSimulacion("Falta command_id")
+            self._revisar_capacidades()
+            if viejo not in self.caps["maps"]:
+                raise ErrorSimulacion(f"Mapa no disponible: {viejo!r}")
+            if viejo in self.caps["map_management"]["protected"]:
+                raise ErrorSimulacion(f"El mapa {viejo} esta protegido (esta en git)")
+            activo = mapa_activo() == viejo
+            carpeta = os.path.join(ESCENARIOS, viejo)
+            if tipo == "renombrar":
+                comprobar_nombre_nuevo(nuevo)
+                tmp = os.path.join(ESCENARIOS, f".renombrando_{nuevo}")
+                try:
+                    copiar_renombrado(viejo, nuevo, tmp)
+                    os.rename(tmp, os.path.join(ESCENARIOS, nuevo))
+                finally:
+                    shutil.rmtree(tmp, ignore_errors=True)
+                if activo:
+                    try:
+                        activar_mapa(nuevo)
+                    except ErrorSimulacion:
+                        shutil.rmtree(os.path.join(ESCENARIOS, nuevo), ignore_errors=True)
+                        raise
+                shutil.rmtree(carpeta)
+                log(f"Mapa {viejo} renombrado a {nuevo}" + (" (activado)" if activo else ""))
+            else:
+                papelera = os.path.join(ESCENARIOS, f".borrando_{viejo}")
+                os.rename(carpeta, papelera)
+                if activo:
+                    quedan = mapas()
+                    otro = "madrid" if "madrid" in quedan else (quedan[0] if quedan else None)
+                    try:
+                        if otro:
+                            activar_mapa(otro)
+                    except ErrorSimulacion:
+                        os.rename(papelera, carpeta)
+                        raise
+                    log(f"Borrado el mapa activo {viejo}; ahora esta activo {otro}")
+                else:
+                    log(f"Mapa {viejo} borrado")
+                shutil.rmtree(papelera, ignore_errors=True)
+        except ErrorSimulacion as e:
+            self.publicar(sim="error", conf=None, algorithm=None, since=None, error=str(e),
+                          command_id=cid, map=None, detail=None)
+            return
+        except Exception as e:
+            self.publicar(sim="error", conf=None, algorithm=None, since=None,
+                          error=f"Error interno del conf-adapter: {type(e).__name__}: {e}",
+                          command_id=cid, map=None, detail=None)
+            return
+        # Primero la lista nueva y luego el estado, como al generar
+        self._revisar_capacidades()
+        self.publicar(sim="stopped", conf=None, algorithm=None, since=None, error=None,
+                      command_id=cid, map=None, detail=None)
 
     def _atender_generando(self):
         """Ordenes mientras se genera un mapa. Devuelve el command_id del stop."""
